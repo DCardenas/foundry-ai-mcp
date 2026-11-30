@@ -823,10 +823,10 @@ async function handleBridgeCommand(cmd) {
     }
 
     case 'update_token_hp': {
-      const params = payload?.args ?? payload?.arguments ?? payload ?? {};
-      const { token_name_or_id, new_hp } = params;
-      const query = String(token_name_or_id || '').trim();
-      const clampedHp = Math.max(0, Number(new_hp));
+      const rawTarget =
+        payload.query ?? payload.token_name_or_id ?? payload.actor_name_or_id;
+      const query = String(rawTarget ?? '').trim();
+      const clampedHp = Math.max(0, Number(payload.new_hp ?? payload.hp));
 
       // 1. Check tokens on the active scene first (handles both unlinked synthetic actors and linked tokens)
       const sceneTokens = canvas.scene?.tokens?.contents ?? [];
@@ -862,7 +862,7 @@ async function handleBridgeCommand(cmd) {
 
       if (!actor) {
         throw new Error(
-          `No scene token or world actor found matching "${token_name_or_id}".`,
+          `No scene token or world actor found matching "${rawTarget}".`,
         );
       }
 
