@@ -823,6 +823,11 @@ async function handleBridgeCommand(cmd) {
     }
 
     case 'update_token_hp': {
+      console.log(
+        'ai-companion update_token_hp keys:',
+        Object.keys(payload),
+        payload,
+      );
       const rawTarget =
         payload.query ?? payload.token_name_or_id ?? payload.actor_name_or_id;
       const query = String(rawTarget ?? '').trim();
@@ -903,6 +908,80 @@ async function handleBridgeCommand(cmd) {
           name: p.name,
           text: p.text?.content ?? '',
         })),
+      };
+    }
+
+    case 'create_faction': {
+      const {
+        name,
+        identifier,
+        kind = 'faction',
+        description = '',
+        img = 'systems/dnd5e/icons/svg/actors/faction.svg',
+        color = '#c7a600',
+        progressMax = 50,
+        cap = null,
+        ranks = [], // [{ name, minScore, description, icon }]
+        memberIds = [],
+        folder_name = '',
+      } = payload;
+
+      const systemRanks = {};
+      const flagRanks = {};
+
+      for (const r of ranks) {
+        const rankId = foundry.utils.randomID();
+        systemRanks[rankId] = {
+          name: r.name,
+          renown: Number(r.minScore ?? 1),
+        };
+        flagRanks[rankId] = {
+          description: r.description || '',
+          icon: r.icon || '',
+        };
+      }
+
+      let folder = null;
+      if (folder_name) {
+        folder =
+          game.folders.find((f) => f.type === 'Actor' && f.name === folder_name)
+            ?.id ||
+          (await Folder.create({ name: folder_name, type: 'Actor' }))?.id;
+      }
+
+      const members = memberIds
+        .map((q) => findActor(q))
+        .filter(Boolean)
+        .map((a) => ({ uuid: a.uuid }));
+
+      const actor = await Actor.create({
+        name,
+        type: 'faction',
+        img,
+        folder,
+        system: {
+          identifier: identifier || name.slugify({ strict: true }),
+          type: { value: kind },
+          description: { full: description, summary: '' },
+          ranks: systemRanks,
+          members,
+        },
+        flags: {
+          'faction-standing': {
+            color,
+            progressMax,
+            cap,
+            ranks: flagRanks,
+          },
+        },
+      });
+
+      return {
+        created: true,
+        id: actor.id,
+        name: actor.name,
+        ranksCount: ranks.length,
+        membersCount: members.length,
       };
     }
 
