@@ -823,7 +823,7 @@ async function handleBridgeCommand(cmd) {
     }
 
     case 'update_token_hp': {
-      const { token_name_or_id, new_hp } = args;
+      const { token_name_or_id, new_hp } = payload;
       const query = String(token_name_or_id || '').trim();
       const clampedHp = Math.max(0, Number(new_hp));
 
