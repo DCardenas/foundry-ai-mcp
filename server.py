@@ -9,19 +9,60 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
+import aiohttp
 import uvicorn
 from aiohttp import web
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
 # --- Network & OAuth Configuration ---
 BASE_DIR = Path(__file__).resolve().parent
+ENV_FILE = BASE_DIR / ".env"
 TOKENS_FILE = BASE_DIR / "oauth_tokens.json"
+
+
+def load_env_file(env_path: Path) -> None:
+    """Load key=value pairs from .env if not already present in os.environ."""
+    if not env_path.exists():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = val
+
+
+load_env_file(ENV_FILE)
+
+REFRESH_TOKENS_FILE = BASE_DIR / "oauth_refresh_tokens.json"
+
+def load_refresh_tokens() -> set[str]:
+    if not REFRESH_TOKENS_FILE.exists():
+        return set()
+    try:
+        return set(json.loads(REFRESH_TOKENS_FILE.read_text(encoding="utf-8")))
+    except Exception:
+        return set()
+
+
+def save_refresh_tokens(tokens: set[str]) -> None:
+    try:
+        REFRESH_TOKENS_FILE.write_text(json.dumps(sorted(tokens), indent=2), encoding="utf-8")
+    except Exception as exc:
+        print(f"Warning: failed to save {REFRESH_TOKENS_FILE}: {exc}")
+
+
+REFRESH_TOKENS: set[str] = load_refresh_tokens()
 
 MCP_HOST = os.getenv("MCP_HOST", "192.168.1.135")
 MCP_PORT = int(os.getenv("MCP_PORT", "8000"))
@@ -68,6 +109,30 @@ ACCESS_TOKENS: dict[str, float] = load_tokens()
 PENDING_COMMANDS: list[dict[str, Any]] = []
 PENDING_RESULTS: dict[str, asyncio.Future[Any]] = {}
 COMMAND_EVENT: asyncio.Event | None = None
+
+
+async def fetch_image_as_base64(url: str) -> tuple[str, str]:
+    """Download an image server-side and return (base64_str, inferred_ext)."""
+    timeout = aiohttp.ClientTimeout(total=20)
+    headers = {"User-Agent": "Foundry-MCP-Bridge/1.0"}
+    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+        async with session.get(url, allow_redirects=True) as resp:
+            if resp.status >= 400:
+                raise RuntimeError(f"Failed to download image URL (HTTP {resp.status})")
+            content_type = resp.headers.get("Content-Type", "").lower()
+            raw = await resp.read()
+
+    if "jpeg" in content_type or "jpg" in content_type:
+        ext = "jpg"
+    elif "webp" in content_type:
+        ext = "webp"
+    elif "png" in content_type:
+        ext = "png"
+    else:
+        path_ext = Path(urlparse(url).path).suffix.lstrip(".").lower()
+        ext = path_ext if path_ext in {"png", "jpg", "jpeg", "webp"} else "png"
+
+    return base64.b64encode(raw).decode("ascii"), ext
 
 
 async def execute_in_foundry(action: str, payload: dict[str, Any], timeout: float = 25.0) -> Any:
@@ -172,7 +237,11 @@ async def lifespan(app: Any):
 
 
 # --- MCP Server & Foundry VTT Tools ---
-mcp = MCPServer("foundry-vtt", lifespan=lifespan)
+mcp = MCPServer(
+    "foundry-vtt",
+    instructions="Control and inspect the active Foundry VTT world, actors, combat tracker, journals, and roll tables.",
+    lifespan=lifespan,
+)
 
 
 @mcp.tool()
@@ -200,26 +269,194 @@ async def get_actor_details(actor_name_or_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+async def create_actor(
+    name: str,
+    actor_type: str = "npc",
+    system_data: dict[str, Any] | None = None,
+    items: list[dict[str, Any]] | None = None,
+    folder_name: str = "",
+) -> dict[str, Any]:
+    """Create a brand-new Monster, NPC, or Character actor in Foundry VTT with optional system stats, embedded items/attacks/features, and folder."""
+    return await execute_in_foundry(
+        "create_actor",
+        {
+            "name": name,
+            "type": actor_type,
+            "system": system_data or {},
+            "items": items or [],
+            "folder": folder_name,
+        },
+        timeout=30.0,
+    )
+
+
+@mcp.tool()
 async def update_actor(
     actor_name_or_id: str,
     updates: dict[str, Any] | None = None,
     items_to_create: list[dict[str, Any]] | None = None,
+    image_url: str = "",
     image_base64: str = "",
     image_filename: str = "",
     update_token_image: bool = True,
 ) -> dict[str, Any]:
-    """Update a Foundry VTT actor's fields (e.g., name, system.attributes.hp.max, system.details.biography.value), add items/features/weapons, and/or upload a portrait image (base64) to apply to the actor and prototype token."""
+    """Update a Foundry VTT actor's fields, add items/features/weapons, and/or fetch a portrait image from image_url (or image_base64) to apply to the actor and prototype token."""
+    resolved_b64 = image_base64
+    resolved_filename = image_filename
+
+    if image_url and not resolved_b64:
+        try:
+            resolved_b64, ext = await fetch_image_as_base64(image_url)
+            if not resolved_filename:
+                slug = "".join(c if c.isalnum() else "-" for c in actor_name_or_id.lower()).strip("-")
+                resolved_filename = f"{slug or 'actor'}-{int(time.time())}.{ext}"
+        except Exception as exc:
+            return {"error": f"Failed to fetch image_url: {exc}"}
+
     return await execute_in_foundry(
         "update_actor",
         {
             "query": actor_name_or_id,
             "updates": updates or {},
             "items_to_create": items_to_create or [],
-            "image_base64": image_base64,
-            "image_filename": image_filename,
+            "image_base64": resolved_b64,
+            "image_filename": resolved_filename,
             "update_token_image": update_token_image,
         },
         timeout=35.0,
+    )
+
+
+@mcp.tool()
+async def create_item(
+    name: str,
+    item_type: str = "equipment",
+    system_data: dict[str, Any] | None = None,
+    target_actor_name_or_id: str = "",
+    folder_name: str = "",
+) -> dict[str, Any]:
+    """Create a D&D 5e spell, weapon, magic item, consumable, or feat in the Foundry Items sidebar, or embed it directly onto a specific actor if target_actor_name_or_id is provided."""
+    return await execute_in_foundry(
+        "create_item",
+        {
+            "name": name,
+            "type": item_type,
+            "system": system_data or {},
+            "actor_query": target_actor_name_or_id,
+            "folder": folder_name,
+        },
+    )
+
+
+@mcp.tool()
+async def spawn_tokens(
+    spawns: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Spawn one or more actor tokens onto the active Foundry VTT scene. Each item in spawns takes {'actor': 'Name or ID', 'count': 1, 'x': 1000, 'y': 1000, 'hidden': False, 'name': 'Optional Custom Label'}."""
+    return await execute_in_foundry("spawn_tokens", {"spawns": spawns})
+
+
+@mcp.tool()
+async def manage_combat(
+    action: str,
+    combatant_queries: list[str] | None = None,
+    roll_npc_initiative: bool = True,
+) -> dict[str, Any]:
+    """Manage a Foundry VTT combat encounter. Supported actions: 'create_encounter' (creates combat & adds matching scene tokens/actors), 'add_combatants', 'roll_npc', 'start_combat', 'next_turn', 'end_combat'."""
+    return await execute_in_foundry(
+        "manage_combat",
+        {
+            "combat_action": action,
+            "queries": combatant_queries or [],
+            "roll_npc": roll_npc_initiative,
+        },
+    )
+
+
+@mcp.tool()
+async def search_compendium(
+    query: str,
+    document_type: str = "",
+    limit: int = 15,
+) -> dict[str, Any]:
+    """Search installed Foundry VTT compendiums (monsters, spells, items, features) by name and optional document_type ('Actor' or 'Item')."""
+    return await execute_in_foundry(
+        "search_compendium",
+        {"query": query, "doc_type": document_type, "limit": limit},
+    )
+
+
+@mcp.tool()
+async def import_from_compendium(
+    pack_id: str,
+    document_id: str,
+    target_actor_name_or_id: str = "",
+) -> dict[str, Any]:
+    """Import an entry from a Foundry compendium pack into the world sidebar, or directly into an actor's sheet if target_actor_name_or_id is specified."""
+    return await execute_in_foundry(
+        "import_from_compendium",
+        {
+            "pack_id": pack_id,
+            "document_id": document_id,
+            "actor_query": target_actor_name_or_id,
+        },
+    )
+
+
+@mcp.tool()
+async def create_or_update_journal(
+    journal_name: str,
+    page_title: str,
+    html_content: str,
+    folder_name: str = "",
+) -> dict[str, Any]:
+    """Create a new Journal Entry (or update an existing journal/page) in Foundry VTT with formatted HTML lore, handouts, or session recaps."""
+    return await execute_in_foundry(
+        "create_or_update_journal",
+        {
+            "journal_name": journal_name,
+            "page_title": page_title,
+            "content": html_content,
+            "folder": folder_name,
+        },
+    )
+
+
+@mcp.tool()
+async def set_scene_atmosphere(
+    darkness: float | None = None,
+    playlist_name: str = "",
+    stop_all_playlists: bool = False,
+) -> dict[str, Any]:
+    """Adjust the active scene's darkness level (0.0 = bright day, 1.0 = pitch black) and/or start or stop Foundry VTT audio playlists."""
+    return await execute_in_foundry(
+        "set_scene_atmosphere",
+        {
+            "darkness": darkness,
+            "playlist_name": playlist_name,
+            "stop_all": stop_all_playlists,
+        },
+    )
+
+
+@mcp.tool()
+async def create_and_roll_table(
+    name: str,
+    entries: list[str],
+    formula: str = "",
+    roll_now: bool = True,
+    description: str = "",
+) -> dict[str, Any]:
+    """Create a Rollable Table in Foundry VTT from a list of text outcomes and optionally roll it immediately into chat."""
+    return await execute_in_foundry(
+        "create_and_roll_table",
+        {
+            "name": name,
+            "entries": entries,
+            "formula": formula,
+            "roll_now": roll_now,
+            "description": description,
+        },
     )
 
 
@@ -262,8 +499,42 @@ async def read_journal(journal_name_or_id: str) -> dict[str, Any]:
     return await execute_in_foundry("read_journal", {"query": journal_name_or_id})
 
 
+@mcp.tool()
+async def create_faction(
+    name: str,
+    ranks_json: str,
+    kind: str = "faction",
+    description: str = "",
+    identifier: str = "",
+    color: str = "#c7a600",
+    progress_max: int = 50,
+    cap: int = 0,
+    member_ids_csv: str = "",
+    folder_name: str = "",
+) -> dict[str, Any]:
+    """Create a D&D 5e Faction actor with Faction Standing ranks, colors, and members."""
+    ranks = json.loads(ranks_json) if ranks_json else []
+    member_ids = [m.strip() for m in member_ids_csv.split(",") if m.strip()] if member_ids_csv else []
+    return await execute_in_foundry(
+        "create_faction",
+        {
+            "name": name,
+            "identifier": identifier,
+            "kind": kind,
+            "description": description,
+            "color": color,
+            "progressMax": progress_max,
+            "cap": cap if cap > 0 else None,
+            "ranks": ranks,
+            "memberIds": member_ids,
+            "folder_name": folder_name,
+        },
+    )
+
+
 # --- OAuth 2.0 Discovery, Authorization & Token Endpoints ---
 @mcp.custom_route("/.well-known/oauth-authorization-server", methods=["GET"])
+@mcp.custom_route("/.well-known/oauth-authorization-server/mcp", methods=["GET"])
 async def oauth_metadata(request: Request) -> Response:
     return JSONResponse({
         "issuer": PUBLIC_BASE_URL,
@@ -271,12 +542,15 @@ async def oauth_metadata(request: Request) -> Response:
         "token_endpoint": f"{PUBLIC_BASE_URL}/token",
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
+        "scopes_supported": ["mcp"],
+        "resource_indicators_supported": True,
         "code_challenge_methods_supported": ["S256", "plain"],
         "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"],
     })
 
 
 @mcp.custom_route("/.well-known/oauth-protected-resource", methods=["GET"])
+@mcp.custom_route("/.well-known/oauth-protected-resource/mcp", methods=["GET"])
 async def oauth_protected_resource(request: Request) -> Response:
     return JSONResponse({
         "resource": f"{PUBLIC_BASE_URL}/mcp",
@@ -317,6 +591,7 @@ async def oauth_authorize(request: Request) -> Response:
 @mcp.custom_route("/token", methods=["POST"])
 async def oauth_token(request: Request) -> Response:
     form = await request.form()
+    print("TOKEN REQUEST FORM:", {k: ("***" if "secret" in k else v) for k, v in form.items()})
     grant_type = str(form.get("grant_type", ""))
     client_id = str(form.get("client_id", ""))
     client_secret = str(form.get("client_secret", ""))
@@ -355,32 +630,65 @@ async def oauth_token(request: Request) -> Response:
                 return JSONResponse({"error": "invalid_grant", "error_description": "PKCE verification failed"}, status_code=400)
 
     elif grant_type == "refresh_token":
-        pass
+        incoming_rt = str(form.get("refresh_token", ""))
+        if not incoming_rt or incoming_rt not in REFRESH_TOKENS:
+            return JSONResponse({"error": "invalid_grant", "error_description": "Invalid refresh_token"}, status_code=400)
+        REFRESH_TOKENS.discard(incoming_rt)
     else:
         return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
 
     access_token = secrets.token_urlsafe(48)
     refresh_token = secrets.token_urlsafe(48)
     expires_in = 86400 * 30
-    ACCESS_TOKENS[access_token] = time.time() + expires_in
+
+    backend_ttl = 86400 * 30
+    ACCESS_TOKENS[access_token] = time.time() + backend_ttl
     save_tokens(ACCESS_TOKENS)
 
-    return JSONResponse({
-        "access_token": access_token,
-        "refresh_token": refresh_token,
-        "token_type": "Bearer",
-        "expires_in": expires_in,
-    })
+    REFRESH_TOKENS.add(refresh_token)
+    save_refresh_tokens(REFRESH_TOKENS)
+
+    return JSONResponse(
+        {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            "scope": "mcp",
+        },
+        headers={
+            "Cache-Control": "no-store",
+            "Pragma": "no-cache",
+        },
+    )
 
 
-class BearerAuthMiddleware(BaseHTTPMiddleware):
-    """Protect /mcp with OAuth Bearer tokens while leaving OAuth discovery/login routes public."""
+class McpAsgiMiddleware:
+    """Pure ASGI middleware for Bearer auth, Accept header normalization, and GET 405 on /mcp."""
 
-    async def dispatch(self, request: Request, call_next):
-        if request.url.path.startswith("/mcp"):
-            auth = request.headers.get("authorization", "")
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        method = scope.get("method", "GET").upper()
+
+        if path.startswith("/mcp"):
+            auth = ""
+            filtered_headers = []
+            for k, v in scope.get("headers", []):
+                lk = k.lower()
+                if lk == b"authorization":
+                    auth = v.decode("latin-1")
+                if lk != b"accept":
+                    filtered_headers.append((k, v))
+
             if not auth.startswith("Bearer "):
-                return JSONResponse(
+                resp = JSONResponse(
                     {"error": "unauthorized"},
                     status_code=401,
                     headers={
@@ -389,15 +697,36 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
                         )
                     },
                 )
+                await resp(scope, receive, send)
+                return
+
             token = auth.split(" ", 1)[1].strip()
             expiry = ACCESS_TOKENS.get(token)
             if not expiry or expiry < time.time():
                 if token in ACCESS_TOKENS:
                     ACCESS_TOKENS.pop(token, None)
                     save_tokens(ACCESS_TOKENS)
-                return JSONResponse({"error": "invalid_token"}, status_code=401)
+                resp = JSONResponse(
+                    {"error": "invalid_token"},
+                    status_code=401,
+                    headers={
+                        "WWW-Authenticate": (
+                            f'Bearer resource_metadata="{PUBLIC_BASE_URL}/.well-known/oauth-protected-resource"'
+                        )
+                    },
+                )
+                await resp(scope, receive, send)
+                return
 
-        return await call_next(request)
+            if method == "GET":
+                resp = Response(status_code=405, headers={"Allow": "POST, DELETE"})
+                await resp(scope, receive, send)
+                return
+
+            filtered_headers.append((b"accept", b"application/json, text/event-stream"))
+            scope = dict(scope, headers=filtered_headers)
+
+        await self.app(scope, receive, send)
 
 
 if __name__ == "__main__":
@@ -416,9 +745,17 @@ if __name__ == "__main__":
     )
     if hasattr(mcp, "settings") and hasattr(mcp.settings, "transport_security"):
         mcp.settings.transport_security = security
+        if hasattr(mcp.settings, "stateless_http"):
+            mcp.settings.stateless_http = True
+        if hasattr(mcp.settings, "json_response"):
+            mcp.settings.json_response = True
         app = mcp.streamable_http_app()
     else:
-        app = mcp.streamable_http_app(transport_security=security)
+        app = mcp.streamable_http_app(
+            transport_security=security,
+            stateless_http=True,
+            json_response=True,
+        )
 
-    app.add_middleware(BearerAuthMiddleware)
+    app = McpAsgiMiddleware(app)
     uvicorn.run(app, host=MCP_HOST, port=MCP_PORT)
