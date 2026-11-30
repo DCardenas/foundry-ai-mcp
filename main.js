@@ -1,36 +1,36 @@
-const BRIDGE_URL = "https://foundry.cardenas.family/foundry-bridge";
+const BRIDGE_URL = 'https://foundry.cardenas.family/foundry-bridge';
 let isPolling = false;
 let lastPollOkAt = null;
 
 function mountBridgeStatusIndicator() {
   if (!game.user?.isGM) return;
-  if (document.getElementById("ai-companion-bridge-status")) return;
+  if (document.getElementById('ai-companion-bridge-status')) return;
 
-  const badge = document.createElement("div");
-  badge.id = "ai-companion-bridge-status";
-  badge.className = "ai-bridge-badge is-connecting";
+  const badge = document.createElement('div');
+  badge.id = 'ai-companion-bridge-status';
+  badge.className = 'ai-bridge-badge is-connecting';
   badge.innerHTML = `
     <span class="ai-bridge-dot"></span>
     <span class="ai-bridge-label">MCP Bridge: Connecting...</span>
   `;
-  badge.title = "Click to test MCP bridge health";
+  badge.title = 'Click to test MCP bridge health';
 
-  badge.addEventListener("click", async () => {
+  badge.addEventListener('click', async () => {
     try {
-      const res = await fetch(`${BRIDGE_URL}/health`, { cache: "no-store" });
+      const res = await fetch(`${BRIDGE_URL}/health`, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      setBridgeStatus("connected");
+      setBridgeStatus('connected');
       ui.notifications.info(
-        `AI Companion Bridge OK (queued: ${data.queued ?? 0}, pending: ${data.pending ?? 0})`
+        `AI Companion Bridge OK (queued: ${data.queued ?? 0}, pending: ${data.pending ?? 0})`,
       );
     } catch (err) {
-      setBridgeStatus("disconnected", err.message);
+      setBridgeStatus('disconnected', err.message);
       ui.notifications.error(`AI Companion Bridge unreachable: ${err.message}`);
     }
   });
 
-  const playersEl = document.getElementById("players");
+  const playersEl = document.getElementById('players');
   if (playersEl?.parentElement) {
     playersEl.parentElement.insertBefore(badge, playersEl);
   } else {
@@ -38,31 +38,31 @@ function mountBridgeStatusIndicator() {
   }
 }
 
-function setBridgeStatus(state, detail = "") {
-  const badge = document.getElementById("ai-companion-bridge-status");
+function setBridgeStatus(state, detail = '') {
+  const badge = document.getElementById('ai-companion-bridge-status');
   if (!badge) return;
 
-  badge.classList.remove("is-connected", "is-connecting", "is-disconnected");
+  badge.classList.remove('is-connected', 'is-connecting', 'is-disconnected');
   badge.classList.add(`is-${state}`);
 
-  const label = badge.querySelector(".ai-bridge-label");
-  if (state === "connected") {
+  const label = badge.querySelector('.ai-bridge-label');
+  if (state === 'connected') {
     lastPollOkAt = new Date();
-    label.textContent = "MCP Bridge: Online";
+    label.textContent = 'MCP Bridge: Online';
     badge.title = `Connected to ${BRIDGE_URL}\nLast poll: ${lastPollOkAt.toLocaleTimeString()}\nClick to ping /health`;
-  } else if (state === "connecting") {
-    label.textContent = "MCP Bridge: Reconnecting...";
+  } else if (state === 'connecting') {
+    label.textContent = 'MCP Bridge: Reconnecting...';
     badge.title = `Reconnecting to ${BRIDGE_URL}...`;
   } else {
-    label.textContent = "MCP Bridge: Offline";
-    badge.title = `Bridge error: ${detail || "Unreachable"}\nClick to retry /health`;
+    label.textContent = 'MCP Bridge: Offline';
+    badge.title = `Bridge error: ${detail || 'Unreachable'}\nClick to retry /health`;
   }
 }
 
 async function getOrCreateFolder(name, type) {
   if (!name) return null;
   const existing = game.folders.find(
-    (f) => f.type === type && f.name.toLowerCase() === name.toLowerCase()
+    (f) => f.type === type && f.name.toLowerCase() === name.toLowerCase(),
   );
   if (existing) return existing.id;
   const created = await Folder.implementation.create({ name, type });
@@ -80,14 +80,14 @@ function findActor(query) {
 }
 
 function parseDamageString(raw) {
-  if (!raw || typeof raw !== "string") return null;
+  if (!raw || typeof raw !== 'string') return null;
   const m = raw.trim().match(/^(\d+)d(\d+)(?:\s*([+-]\s*\d+))?/i);
   if (!m) return null;
   return {
     number: Number(m[1]),
     denomination: Number(m[2]),
-    bonus: m[3] ? m[3].replace(/\s+/g, "") : "",
-    types: ["piercing"],
+    bonus: m[3] ? m[3].replace(/\s+/g, '') : '',
+    types: ['piercing'],
   };
 }
 
@@ -95,14 +95,14 @@ function prepareItemDocumentData(rawItem) {
   const item = foundry.utils.deepClone(rawItem || {});
   item.system = item.system || {};
 
-  if (typeof item.system.properties === "string") {
+  if (typeof item.system.properties === 'string') {
     item.system.properties = item.system.properties
-      .split(",")
+      .split(',')
       .map((p) => p.trim())
       .filter(Boolean);
   }
 
-  if (typeof item.system.damage === "string") {
+  if (typeof item.system.damage === 'string') {
     const parsed = parseDamageString(item.system.damage);
     if (parsed) {
       item.system.damage = {
@@ -122,42 +122,44 @@ function prepareItemDocumentData(rawItem) {
 }
 
 async function ensureItemActivities(itemDoc, rawSpec = {}) {
-  if (!itemDoc || typeof itemDoc.createActivity !== "function") return;
-  const existingCount = itemDoc.system?.activities?.size ?? Object.keys(itemDoc.system?.activities || {}).length;
+  if (!itemDoc || typeof itemDoc.createActivity !== 'function') return;
+  const existingCount =
+    itemDoc.system?.activities?.size ??
+    Object.keys(itemDoc.system?.activities || {}).length;
   if (existingCount > 0) return;
 
   const sys = rawSpec.system || {};
-  const actType = sys.activation?.type || "action";
+  const actType = sys.activation?.type || 'action';
   const actValue = sys.activation?.cost ?? sys.activation?.value ?? 1;
 
-  if (itemDoc.type === "weapon") {
+  if (itemDoc.type === 'weapon') {
     const isRanged =
-      sys.actionType === "rwak" ||
-      sys.type?.value === "simpleR" ||
-      sys.type?.value === "martialR";
-    await itemDoc.createActivity("attack", {
+      sys.actionType === 'rwak' ||
+      sys.type?.value === 'simpleR' ||
+      sys.type?.value === 'martialR';
+    await itemDoc.createActivity('attack', {
       activation: { type: actType, value: actValue },
       attack: {
         type: {
-          value: isRanged ? "ranged" : "melee",
-          classification: "weapon",
+          value: isRanged ? 'ranged' : 'melee',
+          classification: 'weapon',
         },
       },
       damage: { includeBase: true },
     });
-  } else if (itemDoc.type === "consumable" && sys.type?.value === "potion") {
-    await itemDoc.createActivity("heal", {
-      name: "Drink Potion",
-      activation: { type: "bonus", value: 1 },
+  } else if (itemDoc.type === 'consumable' && sys.type?.value === 'potion') {
+    await itemDoc.createActivity('heal', {
+      name: 'Drink Potion',
+      activation: { type: 'bonus', value: 1 },
       healing: {
         number: 2,
         denomination: 4,
-        bonus: "2",
-        types: ["healing"],
+        bonus: '2',
+        types: ['healing'],
       },
     });
-  } else if (itemDoc.type === "feat" || itemDoc.type === "consumable") {
-    await itemDoc.createActivity("utility", {
+  } else if (itemDoc.type === 'feat' || itemDoc.type === 'consumable') {
+    await itemDoc.createActivity('utility', {
       name: itemDoc.name,
       activation: { type: actType, value: actValue },
     });
@@ -165,23 +167,37 @@ async function ensureItemActivities(itemDoc, rawSpec = {}) {
 }
 
 async function uploadPortraitBase64(base64Data, filename) {
-  const cleanB64 = base64Data.includes(",") ? base64Data.split(",", 2)[1] : base64Data;
+  const cleanB64 = base64Data.includes(',')
+    ? base64Data.split(',', 2)[1]
+    : base64Data;
   const byteChars = atob(cleanB64);
   const byteNumbers = new Array(byteChars.length);
   for (let i = 0; i < byteChars.length; i++) {
     byteNumbers[i] = byteChars.charCodeAt(i);
   }
   const byteArray = new Uint8Array(byteNumbers);
-  const ext = (filename.split(".").pop() || "png").toLowerCase();
-  const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : "image/png";
+  const ext = (filename.split('.').pop() || 'png').toLowerCase();
+  const mime =
+    ext === 'jpg' || ext === 'jpeg'
+      ? 'image/jpeg'
+      : ext === 'webp'
+        ? 'image/webp'
+        : 'image/png';
   const file = new File([byteArray], filename, { type: mime });
 
-  const FP = foundry.applications?.apps?.FilePicker?.implementation ?? FilePicker;
-  const targetDir = "ai-portraits";
+  const FP =
+    foundry.applications?.apps?.FilePicker?.implementation ?? FilePicker;
+  const targetDir = 'ai-portraits';
   try {
-    await FP.createDirectory("data", targetDir);
+    await FP.createDirectory('data', targetDir);
   } catch (_) {}
-  const uploadRes = await FP.upload("data", targetDir, file, {}, { notify: false });
+  const uploadRes = await FP.upload(
+    'data',
+    targetDir,
+    file,
+    {},
+    { notify: false },
+  );
   return uploadRes.path;
 }
 
@@ -189,9 +205,9 @@ async function handleBridgeCommand(cmd) {
   const { action, payload = {} } = cmd;
 
   switch (action) {
-    case "get_active_scene": {
+    case 'get_active_scene': {
       const scene = game.scenes.active;
-      if (!scene) return { error: "No active scene found." };
+      if (!scene) return { error: 'No active scene found.' };
       return {
         id: scene.id,
         name: scene.name,
@@ -213,9 +229,10 @@ async function handleBridgeCommand(cmd) {
       };
     }
 
-    case "get_combat_tracker": {
+    case 'get_combat_tracker': {
       const combat = game.combat;
-      if (!combat) return { active: false, message: "No active combat encounter." };
+      if (!combat)
+        return { active: false, message: 'No active combat encounter.' };
       return {
         active: true,
         round: combat.round,
@@ -231,8 +248,8 @@ async function handleBridgeCommand(cmd) {
       };
     }
 
-    case "list_actors": {
-      const filterType = (payload.type || "").toLowerCase();
+    case 'list_actors': {
+      const filterType = (payload.type || '').toLowerCase();
       return {
         actors: game.actors
           .filter((a) => !filterType || a.type.toLowerCase() === filterType)
@@ -245,7 +262,7 @@ async function handleBridgeCommand(cmd) {
       };
     }
 
-    case "get_actor_details": {
+    case 'get_actor_details': {
       const actor = findActor(payload.query);
       if (!actor) return { error: `Actor not found: ${payload.query}` };
       return {
@@ -258,17 +275,19 @@ async function handleBridgeCommand(cmd) {
           id: i.id,
           name: i.name,
           type: i.type,
-          activitiesCount: i.system?.activities?.size ?? Object.keys(i.system?.activities || {}).length,
+          activitiesCount:
+            i.system?.activities?.size ??
+            Object.keys(i.system?.activities || {}).length,
         })),
       };
     }
 
-    case "create_actor": {
-      const folderId = await getOrCreateFolder(payload.folder, "Actor");
+    case 'create_actor': {
+      const folderId = await getOrCreateFolder(payload.folder, 'Actor');
       const rawItems = Array.isArray(payload.items) ? payload.items : [];
       const actorData = {
         name: payload.name,
-        type: payload.type || "npc",
+        type: payload.type || 'npc',
         system: payload.system || {},
         items: rawItems.map(prepareItemDocumentData),
       };
@@ -289,26 +308,37 @@ async function handleBridgeCommand(cmd) {
       };
     }
 
-    case "update_actor": {
+    case 'update_actor': {
       const actor = findActor(payload.query);
       if (!actor) return { error: `Actor not found: ${payload.query}` };
 
       const updateData = foundry.utils.deepClone(payload.updates || {});
       const deleteQueries = [
-        ...(Array.isArray(payload.items_to_delete) ? payload.items_to_delete : []),
-        ...(Array.isArray(updateData.items_to_delete) ? updateData.items_to_delete : []),
+        ...(Array.isArray(payload.items_to_delete)
+          ? payload.items_to_delete
+          : []),
+        ...(Array.isArray(updateData.items_to_delete)
+          ? updateData.items_to_delete
+          : []),
       ];
       delete updateData.items_to_delete;
 
       let uploadedPath = null;
 
       if (payload.image_base64) {
-        const safeSlug = actor.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
-        const filename = payload.image_filename || `${safeSlug || actor.id}-${Date.now()}.png`;
-        uploadedPath = await uploadPortraitBase64(payload.image_base64, filename);
+        const safeSlug = actor.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/(^-|-$)/g, '');
+        const filename =
+          payload.image_filename || `${safeSlug || actor.id}-${Date.now()}.png`;
+        uploadedPath = await uploadPortraitBase64(
+          payload.image_base64,
+          filename,
+        );
         updateData.img = uploadedPath;
         if (payload.update_token_image !== false) {
-          updateData["prototypeToken.texture.src"] = uploadedPath;
+          updateData['prototypeToken.texture.src'] = uploadedPath;
         }
       }
 
@@ -316,10 +346,16 @@ async function handleBridgeCommand(cmd) {
         await actor.update(updateData);
       }
 
-      if (uploadedPath && payload.update_token_image !== false && canvas.scene) {
-        const sceneTokens = canvas.scene.tokens.filter((t) => t.actorId === actor.id);
+      if (
+        uploadedPath &&
+        payload.update_token_image !== false &&
+        canvas.scene
+      ) {
+        const sceneTokens = canvas.scene.tokens.filter(
+          (t) => t.actorId === actor.id,
+        );
         for (const tok of sceneTokens) {
-          await tok.update({ "texture.src": uploadedPath });
+          await tok.update({ 'texture.src': uploadedPath });
         }
       }
 
@@ -327,20 +363,24 @@ async function handleBridgeCommand(cmd) {
         const idsToDelete = actor.items
           .filter((i) =>
             deleteQueries.some(
-              (q) => i.id === q || i.name.toLowerCase() === String(q).toLowerCase()
-            )
+              (q) =>
+                i.id === q || i.name.toLowerCase() === String(q).toLowerCase(),
+            ),
           )
           .map((i) => i.id);
         if (idsToDelete.length > 0) {
-          await actor.deleteEmbeddedDocuments("Item", idsToDelete);
+          await actor.deleteEmbeddedDocuments('Item', idsToDelete);
         }
       }
 
       let createdItems = [];
-      if (Array.isArray(payload.items_to_create) && payload.items_to_create.length > 0) {
+      if (
+        Array.isArray(payload.items_to_create) &&
+        payload.items_to_create.length > 0
+      ) {
         const rawSpecs = payload.items_to_create;
         const prepared = rawSpecs.map(prepareItemDocumentData);
-        const created = await actor.createEmbeddedDocuments("Item", prepared);
+        const created = await actor.createEmbeddedDocuments('Item', prepared);
         for (let idx = 0; idx < created.length; idx++) {
           await ensureItemActivities(created[idx], rawSpecs[idx] || {});
         }
@@ -348,7 +388,9 @@ async function handleBridgeCommand(cmd) {
           id: i.id,
           name: i.name,
           type: i.type,
-          activitiesCount: i.system?.activities?.size ?? Object.keys(i.system?.activities || {}).length,
+          activitiesCount:
+            i.system?.activities?.size ??
+            Object.keys(i.system?.activities || {}).length,
         }));
       }
 
@@ -363,45 +405,52 @@ async function handleBridgeCommand(cmd) {
       };
     }
 
-    case "create_item": {
+    case 'create_item': {
       const rawSpec = {
         name: payload.name,
-        type: payload.type || "equipment",
+        type: payload.type || 'equipment',
         system: payload.system || {},
       };
       const itemData = prepareItemDocumentData(rawSpec);
 
       if (payload.actor_query) {
         const actor = findActor(payload.actor_query);
-        if (!actor) return { error: `Target actor not found: ${payload.actor_query}` };
-        const [created] = await actor.createEmbeddedDocuments("Item", [itemData]);
+        if (!actor)
+          return { error: `Target actor not found: ${payload.actor_query}` };
+        const [created] = await actor.createEmbeddedDocuments('Item', [
+          itemData,
+        ]);
         await ensureItemActivities(created, rawSpec);
         return {
-          location: "actor",
+          location: 'actor',
           actorName: actor.name,
           id: created.id,
           name: created.name,
           type: created.type,
-          activitiesCount: created.system?.activities?.size ?? Object.keys(created.system?.activities || {}).length,
+          activitiesCount:
+            created.system?.activities?.size ??
+            Object.keys(created.system?.activities || {}).length,
         };
       }
 
-      const folderId = await getOrCreateFolder(payload.folder, "Item");
+      const folderId = await getOrCreateFolder(payload.folder, 'Item');
       if (folderId) itemData.folder = folderId;
       const created = await Item.implementation.create(itemData);
       await ensureItemActivities(created, rawSpec);
       return {
-        location: "world",
+        location: 'world',
         id: created.id,
         name: created.name,
         type: created.type,
-        activitiesCount: created.system?.activities?.size ?? Object.keys(created.system?.activities || {}).length,
+        activitiesCount:
+          created.system?.activities?.size ??
+          Object.keys(created.system?.activities || {}).length,
       };
     }
 
-    case "spawn_tokens": {
+    case 'spawn_tokens': {
       const scene = game.scenes.active;
-      if (!scene) return { error: "No active scene to spawn tokens onto." };
+      if (!scene) return { error: 'No active scene to spawn tokens onto.' };
 
       const gridSize = scene.grid?.size || 100;
       const defaultX = Math.floor((scene.width || 2000) / 2);
@@ -410,7 +459,8 @@ async function handleBridgeCommand(cmd) {
 
       for (const spec of payload.spawns || []) {
         const actor = findActor(spec.actor);
-        if (!actor) return { error: `Actor not found for spawn: ${spec.actor}` };
+        if (!actor)
+          return { error: `Actor not found for spawn: ${spec.actor}` };
         const count = Math.max(1, Number(spec.count || 1));
         const baseX = spec.x !== undefined ? Number(spec.x) : defaultX;
         const baseY = spec.y !== undefined ? Number(spec.y) : defaultY;
@@ -426,37 +476,56 @@ async function handleBridgeCommand(cmd) {
           if (spec.name) {
             overrides.name = count > 1 ? `${spec.name} ${i + 1}` : spec.name;
           }
-          const td = await actor.getTokenDocument(overrides);
-          tokenDocs.push(td.toObject());
+          const baseToken = foundry.utils.mergeObject(
+            actor.prototypeToken.toObject(),
+            {
+              actorId: actor.id,
+              name: overrides.name || actor.prototypeToken.name || actor.name,
+              x: overrides.x,
+              y: overrides.y,
+              hidden: overrides.hidden,
+            },
+            { inplace: false },
+          );
+          tokenDocs.push(baseToken);
         }
       }
 
-      const created = await scene.createEmbeddedDocuments("Token", tokenDocs);
+      const created = await scene.createEmbeddedDocuments('Token', tokenDocs);
       return {
         scene: scene.name,
-        spawned: created.map((t) => ({ id: t.id, name: t.name, x: t.x, y: t.y, hidden: t.hidden })),
+        spawned: created.map((t) => ({
+          id: t.id,
+          name: t.name,
+          x: t.x,
+          y: t.y,
+          hidden: t.hidden,
+        })),
       };
     }
 
-    case "manage_combat": {
+    case 'manage_combat': {
       const scene = game.scenes.active;
       const actionType = payload.combat_action;
 
-      if (actionType === "create_encounter") {
-        if (!scene) return { error: "No active scene for encounter." };
-        const combat = await Combat.implementation.create({ scene: scene.id, active: true });
+      if (actionType === 'create_encounter') {
+        if (!scene) return { error: 'No active scene for encounter.' };
+        const combat = await Combat.implementation.create({
+          scene: scene.id,
+          active: true,
+        });
         const queries = (payload.queries || []).map((q) => q.toLowerCase());
         const tokensToAdd = scene.tokens.filter((t) => {
           if (queries.length === 0) return true;
           return queries.some(
-            (q) => t.id.toLowerCase() === q || t.name.toLowerCase().includes(q)
+            (q) => t.id.toLowerCase() === q || t.name.toLowerCase().includes(q),
           );
         });
 
         if (tokensToAdd.length > 0) {
           await combat.createEmbeddedDocuments(
-            "Combatant",
-            tokensToAdd.map((t) => ({ tokenId: t.id, actorId: t.actorId }))
+            'Combatant',
+            tokensToAdd.map((t) => ({ tokenId: t.id, actorId: t.actorId })),
           );
         }
         if (payload.roll_npc !== false) {
@@ -473,20 +542,25 @@ async function handleBridgeCommand(cmd) {
       }
 
       const combat = game.combat;
-      if (!combat) return { error: "No active combat encounter." };
+      if (!combat) return { error: 'No active combat encounter.' };
 
-      if (actionType === "add_combatants") {
-        if (!scene) return { error: "No active scene." };
+      if (actionType === 'add_combatants') {
+        if (!scene) return { error: 'No active scene.' };
         const queries = (payload.queries || []).map((q) => q.toLowerCase());
-        const existingTokenIds = new Set(combat.combatants.map((c) => c.tokenId));
+        const existingTokenIds = new Set(
+          combat.combatants.map((c) => c.tokenId),
+        );
         const tokensToAdd = scene.tokens.filter(
           (t) =>
             !existingTokenIds.has(t.id) &&
-            queries.some((q) => t.id.toLowerCase() === q || t.name.toLowerCase().includes(q))
+            queries.some(
+              (q) =>
+                t.id.toLowerCase() === q || t.name.toLowerCase().includes(q),
+            ),
         );
         await combat.createEmbeddedDocuments(
-          "Combatant",
-          tokensToAdd.map((t) => ({ tokenId: t.id, actorId: t.actorId }))
+          'Combatant',
+          tokensToAdd.map((t) => ({ tokenId: t.id, actorId: t.actorId })),
         );
         if (payload.roll_npc !== false) await combat.rollNPC();
         return {
@@ -495,19 +569,22 @@ async function handleBridgeCommand(cmd) {
         };
       }
 
-      if (actionType === "roll_npc") {
+      if (actionType === 'roll_npc') {
         await combat.rollNPC();
         return {
-          combatants: combat.combatants.map((c) => ({ name: c.name, initiative: c.initiative })),
+          combatants: combat.combatants.map((c) => ({
+            name: c.name,
+            initiative: c.initiative,
+          })),
         };
       }
 
-      if (actionType === "start_combat") {
+      if (actionType === 'start_combat') {
         await combat.startCombat();
         return { started: true, round: combat.round, turn: combat.turn };
       }
 
-      if (actionType === "next_turn") {
+      if (actionType === 'next_turn') {
         await combat.nextTurn();
         return {
           round: combat.round,
@@ -516,7 +593,7 @@ async function handleBridgeCommand(cmd) {
         };
       }
 
-      if (actionType === "end_combat") {
+      if (actionType === 'end_combat') {
         await combat.delete();
         return { ended: true };
       }
@@ -524,9 +601,9 @@ async function handleBridgeCommand(cmd) {
       return { error: `Unknown combat action: ${actionType}` };
     }
 
-    case "search_compendium": {
-      const q = (payload.query || "").toLowerCase();
-      const docType = (payload.doc_type || "").toLowerCase();
+    case 'search_compendium': {
+      const q = (payload.query || '').toLowerCase();
+      const docType = (payload.doc_type || '').toLowerCase();
       const limit = Math.min(50, Math.max(1, Number(payload.limit || 15)));
       const matches = [];
 
@@ -550,16 +627,21 @@ async function handleBridgeCommand(cmd) {
       return { results: matches };
     }
 
-    case "import_from_compendium": {
+    case 'import_from_compendium': {
       const pack = game.packs.get(payload.pack_id);
-      if (!pack) return { error: `Compendium pack not found: ${payload.pack_id}` };
+      if (!pack)
+        return { error: `Compendium pack not found: ${payload.pack_id}` };
       const doc = await pack.getDocument(payload.document_id);
-      if (!doc) return { error: `Document not found in pack: ${payload.document_id}` };
+      if (!doc)
+        return { error: `Document not found in pack: ${payload.document_id}` };
 
       if (payload.actor_query) {
         const actor = findActor(payload.actor_query);
-        if (!actor) return { error: `Target actor not found: ${payload.actor_query}` };
-        const [created] = await actor.createEmbeddedDocuments("Item", [doc.toObject()]);
+        if (!actor)
+          return { error: `Target actor not found: ${payload.actor_query}` };
+        const [created] = await actor.createEmbeddedDocuments('Item', [
+          doc.toObject(),
+        ]);
         return {
           importedTo: actor.name,
           id: created.id,
@@ -571,48 +653,89 @@ async function handleBridgeCommand(cmd) {
       const cls = getDocumentClass(pack.documentName);
       const created = await cls.create(doc.toObject());
       return {
-        importedTo: "world",
+        importedTo: 'world',
         documentType: pack.documentName,
         id: created.id,
         name: created.name,
       };
     }
 
-    case "create_or_update_journal": {
+    case 'create_or_update_journal': {
       const jName = payload.journal_name;
       const pTitle = payload.page_title || jName;
-      let journal = game.journal.find((j) => j.name.toLowerCase() === jName.toLowerCase());
+      let journal = game.journal.find(
+        (j) => j.name.toLowerCase() === jName.toLowerCase(),
+      );
 
       if (!journal) {
-        const folderId = await getOrCreateFolder(payload.folder, "JournalEntry");
+        const folderId = await getOrCreateFolder(
+          payload.folder,
+          'JournalEntry',
+        );
         const jData = {
           name: jName,
-          pages: [{ name: pTitle, type: "text", text: { content: payload.content, format: 1 } }],
+          pages: [
+            {
+              name: pTitle,
+              type: 'text',
+              text: { content: payload.content, format: 1 },
+            },
+          ],
         };
         if (folderId) jData.folder = folderId;
         journal = await JournalEntry.implementation.create(jData);
-        return { created: true, journalId: journal.id, journalName: journal.name, pageTitle: pTitle };
+        return {
+          created: true,
+          journalId: journal.id,
+          journalName: journal.name,
+          pageTitle: pTitle,
+        };
       }
 
-      const page = journal.pages.find((p) => p.name.toLowerCase() === pTitle.toLowerCase());
+      const page = journal.pages.find(
+        (p) => p.name.toLowerCase() === pTitle.toLowerCase(),
+      );
       if (page) {
-        await page.update({ "text.content": payload.content });
-        return { updated: true, journalId: journal.id, journalName: journal.name, pageId: page.id, pageTitle: page.name };
+        await page.update({ 'text.content': payload.content });
+        return {
+          updated: true,
+          journalId: journal.id,
+          journalName: journal.name,
+          pageId: page.id,
+          pageTitle: page.name,
+        };
       }
 
-      const [newPage] = await journal.createEmbeddedDocuments("JournalEntryPage", [
-        { name: pTitle, type: "text", text: { content: payload.content, format: 1 } },
-      ]);
-      return { addedPage: true, journalId: journal.id, journalName: journal.name, pageId: newPage.id, pageTitle: newPage.name };
+      const [newPage] = await journal.createEmbeddedDocuments(
+        'JournalEntryPage',
+        [
+          {
+            name: pTitle,
+            type: 'text',
+            text: { content: payload.content, format: 1 },
+          },
+        ],
+      );
+      return {
+        addedPage: true,
+        journalId: journal.id,
+        journalName: journal.name,
+        pageId: newPage.id,
+        pageTitle: newPage.name,
+      };
     }
 
-    case "set_scene_atmosphere": {
+    case 'set_scene_atmosphere': {
       const scene = game.scenes.active;
       const result = {};
 
-      if (payload.darkness !== null && payload.darkness !== undefined && scene) {
+      if (
+        payload.darkness !== null &&
+        payload.darkness !== undefined &&
+        scene
+      ) {
         const val = Math.min(1, Math.max(0, Number(payload.darkness)));
-        await scene.update({ "environment.darknessLevel": val });
+        await scene.update({ 'environment.darknessLevel': val });
         result.scene = scene.name;
         result.darkness = val;
       }
@@ -629,7 +752,8 @@ async function handleBridgeCommand(cmd) {
         const pl =
           game.playlists.find((p) => p.name.toLowerCase() === q) ||
           game.playlists.find((p) => p.name.toLowerCase().includes(q));
-        if (!pl) return { error: `Playlist not found: ${payload.playlist_name}` };
+        if (!pl)
+          return { error: `Playlist not found: ${payload.playlist_name}` };
         await pl.playAll();
         result.playingPlaylist = pl.name;
       }
@@ -637,12 +761,13 @@ async function handleBridgeCommand(cmd) {
       return result;
     }
 
-    case "create_and_roll_table": {
+    case 'create_and_roll_table': {
       const items = payload.entries || [];
-      if (items.length === 0) return { error: "At least one table entry is required." };
+      if (items.length === 0)
+        return { error: 'At least one table entry is required.' };
 
       const results = items.map((text, idx) => ({
-        type: CONST.TABLE_RESULT_TYPES?.TEXT ?? "text",
+        type: CONST.TABLE_RESULT_TYPES?.TEXT ?? 'text',
         text,
         weight: 1,
         range: [idx + 1, idx + 1],
@@ -650,7 +775,7 @@ async function handleBridgeCommand(cmd) {
 
       const table = await RollTable.implementation.create({
         name: payload.name,
-        description: payload.description || "",
+        description: payload.description || '',
         formula: payload.formula || `1d${items.length}`,
         results,
       });
@@ -669,13 +794,13 @@ async function handleBridgeCommand(cmd) {
       };
     }
 
-    case "roll_dice": {
+    case 'roll_dice': {
       const roll = await new Roll(payload.formula).evaluate();
       const whisper = payload.whisper_gm
-        ? ChatMessage.getWhisperRecipients("GM").map((u) => u.id)
+        ? ChatMessage.getWhisperRecipients('GM').map((u) => u.id)
         : [];
       await roll.toMessage({
-        flavor: payload.flavor || "",
+        flavor: payload.flavor || '',
         whisper,
       });
       return {
@@ -685,37 +810,38 @@ async function handleBridgeCommand(cmd) {
       };
     }
 
-    case "send_chat_message": {
+    case 'send_chat_message': {
       const whisper = payload.whisper_gm
-        ? ChatMessage.getWhisperRecipients("GM").map((u) => u.id)
+        ? ChatMessage.getWhisperRecipients('GM').map((u) => u.id)
         : [];
       const msg = await ChatMessage.create({
         content: payload.content,
-        speaker: { alias: payload.speaker || "Game Master" },
+        speaker: { alias: payload.speaker || 'Game Master' },
         whisper,
       });
-      return { messageId: msg.id, status: "sent" };
+      return { messageId: msg.id, status: 'sent' };
     }
 
-    case "update_token_hp": {
-      const q = (payload.query || "").toLowerCase();
+    case 'update_token_hp': {
+      const q = (payload.query || '').toLowerCase();
       const token = canvas.tokens?.placeables.find(
-        (t) => t.id === payload.query || t.name.toLowerCase().includes(q)
+        (t) => t.id === payload.query || t.name.toLowerCase().includes(q),
       );
       const actor =
         token?.actor ||
         game.actors.get(payload.query) ||
         game.actors.find((a) => a.name.toLowerCase().includes(q));
 
-      if (!actor) return { error: `Token or actor not found: ${payload.query}` };
-      await actor.update({ "system.attributes.hp.value": Number(payload.hp) });
+      if (!actor)
+        return { error: `Token or actor not found: ${payload.query}` };
+      await actor.update({ 'system.attributes.hp.value': Number(payload.hp) });
       return {
         name: actor.name,
         hp: actor.system?.attributes?.hp,
       };
     }
 
-    case "list_journals": {
+    case 'list_journals': {
       return {
         journals: game.journal.map((j) => ({
           id: j.id,
@@ -725,8 +851,8 @@ async function handleBridgeCommand(cmd) {
       };
     }
 
-    case "read_journal": {
-      const q = (payload.query || "").toLowerCase();
+    case 'read_journal': {
+      const q = (payload.query || '').toLowerCase();
       const journal =
         game.journal.get(payload.query) ||
         game.journal.find((j) => j.name.toLowerCase().includes(q));
@@ -737,7 +863,7 @@ async function handleBridgeCommand(cmd) {
         pages: journal.pages.map((p) => ({
           id: p.id,
           name: p.name,
-          text: p.text?.content ?? "",
+          text: p.text?.content ?? '',
         })),
       };
     }
@@ -754,9 +880,9 @@ async function pollBridgeLoop() {
 
   while (isPolling) {
     try {
-      const res = await fetch(`${BRIDGE_URL}/poll`, { method: "GET" });
+      const res = await fetch(`${BRIDGE_URL}/poll`, { method: 'GET' });
       if (res.ok) {
-        setBridgeStatus("connected");
+        setBridgeStatus('connected');
 
         const data = await res.json();
         if (data.command) {
@@ -768,8 +894,8 @@ async function pollBridgeLoop() {
             error = err.message || String(err);
           }
           await fetch(`${BRIDGE_URL}/result`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               id: data.command.id,
               result,
@@ -778,17 +904,17 @@ async function pollBridgeLoop() {
           });
         }
       } else {
-        setBridgeStatus("disconnected");
+        setBridgeStatus('disconnected');
       }
     } catch (err) {
-      setBridgeStatus("disconnected", err.message);
+      setBridgeStatus('disconnected', err.message);
       await new Promise((r) => setTimeout(r, 5000));
-      setBridgeStatus("connecting");
+      setBridgeStatus('connecting');
     }
   }
 }
 
-Hooks.once("ready", () => {
+Hooks.once('ready', () => {
   if (!game.user?.isGM) return;
   mountBridgeStatusIndicator();
   pollBridgeLoop();
