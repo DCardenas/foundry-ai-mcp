@@ -1,0 +1,48 @@
+#ai-companion-bridge-status {
+  position: fixed;
+  left: 16px;
+  bottom: 155px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 5px;
+  background: rgba(18, 20, 26, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #e6e8ef;
+  font-family: var(--font-primary, "Signika", sans-serif);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  backdrop-filter: blur(4px);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+#ai-companion-bridge-status:hover {
+  background: rgba(28, 32, 42, 0.95);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+#ai-companion-bridge-status .ai-bridge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+#ai-companion-bridge-status.is-connected .ai-bridge-dot {
+  background: #22c55e;
+  box-shadow: 0 0 6px #22c55e;
+}
+
+#ai-companion-bridge-status.is-connecting .ai-bridge-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 6px #f59e0b;
+}
+
+#ai-companion-bridge-status.is-disconnected .ai-bridge-dot {
+  background: #ef4444;
+  box-shadow: 0 0 6px #ef4444;
+}

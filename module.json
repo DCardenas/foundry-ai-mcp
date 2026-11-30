@@ -1,0 +1,21 @@
+{
+  "id": "ai-companion",
+  "title": "AI Game Master Companion",
+  "description": "Bridges Foundry VTT with a self-hosted MCP server for AI-assisted GM queries, dice rolls, and scene inspection.",
+  "version": "1.0.0",
+  "compatibility": {
+    "minimum": "11",
+    "verified": "13"
+  },
+  "authors": [
+    {
+      "name": "Daniel Cardenas"
+    }
+  ],
+  "esmodules": [
+    "main.js"
+  ],
+  "styles": [
+    "styles/ai-companion.css"
+  ]
+}

@@ -1,0 +1,6 @@
+.DS_Store
+*.swp
+*.bak
+.env
+__pycache__/
+.venv/
