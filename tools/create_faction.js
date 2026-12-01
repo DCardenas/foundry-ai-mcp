@@ -11,19 +11,28 @@ async function createFaction(game, payload = {}) {
     color = '#c7a600',
     progressMax = 50,
     cap = null,
-    ranks = [], // [{ name, minScore, description, icon }]
+    ranks = [], // [{ name, minScore, renown, description, icon }]
     memberIds = [],
     folder_name = '',
   } = payload;
 
+  const normalizedRanks = Array.isArray(ranks)
+    ? ranks
+    : ranks && typeof ranks === 'object'
+      ? Object.values(ranks)
+      : [];
+
   const systemRanks = {};
   const flagRanks = {};
 
-  for (const r of ranks) {
+  for (const r of normalizedRanks) {
     const rankId = foundry.utils.randomID();
+    const rawRenown = r?.minScore ?? r?.renown ?? 1;
+    const parsedRenown = Number(rawRenown);
+
     systemRanks[rankId] = {
       name: r.name,
-      renown: Number(r.minScore ?? 1),
+      renown: Number.isFinite(parsedRenown) ? parsedRenown : 1,
     };
     flagRanks[rankId] = {
       description: r.description || '',
@@ -78,7 +87,7 @@ async function createFaction(game, payload = {}) {
     created: true,
     id: actor.id,
     name: actor.name,
-    ranksCount: ranks.length,
+    ranksCount: normalizedRanks.length,
     membersCount: members.length,
   };
 }
