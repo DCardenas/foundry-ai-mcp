@@ -224,7 +224,7 @@ async function handleBridgeCommand(cmd) {
 
   switch (action) {
     case 'get_active_scene': {
-      return getTool('get_active_scene');
+      return getTool('get_active_scene')?.();
     }
 
     case 'get_combat_tracker': {
