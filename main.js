@@ -1,3 +1,5 @@
+import { getTool } from './tools/registry';
+
 const BRIDGE_URL = 'https://foundry.cardenas.family/foundry-bridge';
 let isPolling = false;
 let lastPollOkAt = null;
@@ -65,7 +67,10 @@ async function getOrCreateFolder(name, type) {
     (f) => f.type === type && f.name.toLowerCase() === name.toLowerCase(),
   );
   if (existing) return existing.id;
-  const created = await Folder.implementation.create({ name, type });
+  const created = await Folder.implementation.create(
+    { name, type },
+    { renderSheet: false },
+  );
   return created?.id ?? null;
 }
 
@@ -137,32 +142,44 @@ async function ensureItemActivities(itemDoc, rawSpec = {}) {
       sys.actionType === 'rwak' ||
       sys.type?.value === 'simpleR' ||
       sys.type?.value === 'martialR';
-    await itemDoc.createActivity('attack', {
-      activation: { type: actType, value: actValue },
-      attack: {
-        type: {
-          value: isRanged ? 'ranged' : 'melee',
-          classification: 'weapon',
+    await itemDoc.createActivity(
+      'attack',
+      {
+        activation: { type: actType, value: actValue },
+        attack: {
+          type: {
+            value: isRanged ? 'ranged' : 'melee',
+            classification: 'weapon',
+          },
+        },
+        damage: { includeBase: true },
+      },
+      { renderSheet: false },
+    );
+  } else if (itemDoc.type === 'consumable' && sys.type?.value === 'potion') {
+    await itemDoc.createActivity(
+      'heal',
+      {
+        name: 'Drink Potion',
+        activation: { type: 'bonus', value: 1 },
+        healing: {
+          number: 2,
+          denomination: 4,
+          bonus: '2',
+          types: ['healing'],
         },
       },
-      damage: { includeBase: true },
-    });
-  } else if (itemDoc.type === 'consumable' && sys.type?.value === 'potion') {
-    await itemDoc.createActivity('heal', {
-      name: 'Drink Potion',
-      activation: { type: 'bonus', value: 1 },
-      healing: {
-        number: 2,
-        denomination: 4,
-        bonus: '2',
-        types: ['healing'],
-      },
-    });
+      { renderSheet: false },
+    );
   } else if (itemDoc.type === 'feat' || itemDoc.type === 'consumable') {
-    await itemDoc.createActivity('utility', {
-      name: itemDoc.name,
-      activation: { type: actType, value: actValue },
-    });
+    await itemDoc.createActivity(
+      'utility',
+      {
+        name: itemDoc.name,
+        activation: { type: actType, value: actValue },
+      },
+      { renderSheet: false },
+    );
   }
 }
 
@@ -206,27 +223,7 @@ async function handleBridgeCommand(cmd) {
 
   switch (action) {
     case 'get_active_scene': {
-      const scene = game.scenes.active;
-      if (!scene) return { error: 'No active scene found.' };
-      return {
-        id: scene.id,
-        name: scene.name,
-        width: scene.width,
-        height: scene.height,
-        gridSize: scene.grid?.size,
-        gridDistance: scene.grid?.distance,
-        gridUnits: scene.grid?.units,
-        darkness: scene.environment?.darknessLevel ?? scene.darkness ?? 0,
-        tokens: scene.tokens.map((t) => ({
-          id: t.id,
-          name: t.name,
-          x: t.x,
-          y: t.y,
-          hidden: t.hidden,
-          disposition: t.disposition,
-          actorId: t.actorId,
-        })),
-      };
+      return getTool('get_active_scene');
     }
 
     case 'get_combat_tracker': {
@@ -293,7 +290,9 @@ async function handleBridgeCommand(cmd) {
       };
       if (folderId) actorData.folder = folderId;
 
-      const actor = await Actor.implementation.create(actorData);
+      const actor = await Actor.implementation.create(actorData, {
+        renderSheet: false,
+      });
       const createdDocs = Array.from(actor.items);
       for (let idx = 0; idx < createdDocs.length; idx++) {
         await ensureItemActivities(createdDocs[idx], rawItems[idx] || {});
@@ -380,7 +379,9 @@ async function handleBridgeCommand(cmd) {
       ) {
         const rawSpecs = payload.items_to_create;
         const prepared = rawSpecs.map(prepareItemDocumentData);
-        const created = await actor.createEmbeddedDocuments('Item', prepared);
+        const created = await actor.createEmbeddedDocuments('Item', prepared, {
+          renderSheet: false,
+        });
         for (let idx = 0; idx < created.length; idx++) {
           await ensureItemActivities(created[idx], rawSpecs[idx] || {});
         }
@@ -417,9 +418,11 @@ async function handleBridgeCommand(cmd) {
         const actor = findActor(payload.actor_query);
         if (!actor)
           return { error: `Target actor not found: ${payload.actor_query}` };
-        const [created] = await actor.createEmbeddedDocuments('Item', [
-          itemData,
-        ]);
+        const [created] = await actor.createEmbeddedDocuments(
+          'Item',
+          [itemData],
+          { renderSheet: false },
+        );
         await ensureItemActivities(created, rawSpec);
         return {
           location: 'actor',
@@ -435,7 +438,9 @@ async function handleBridgeCommand(cmd) {
 
       const folderId = await getOrCreateFolder(payload.folder, 'Item');
       if (folderId) itemData.folder = folderId;
-      const created = await Item.implementation.create(itemData);
+      const created = await Item.implementation.create(itemData, {
+        renderSheet: false,
+      });
       await ensureItemActivities(created, rawSpec);
       return {
         location: 'world',
@@ -639,9 +644,11 @@ async function handleBridgeCommand(cmd) {
         const actor = findActor(payload.actor_query);
         if (!actor)
           return { error: `Target actor not found: ${payload.actor_query}` };
-        const [created] = await actor.createEmbeddedDocuments('Item', [
-          doc.toObject(),
-        ]);
+        const [created] = await actor.createEmbeddedDocuments(
+          'Item',
+          [doc.toObject()],
+          { renderSheet: false },
+        );
         return {
           importedTo: actor.name,
           id: created.id,
@@ -651,7 +658,7 @@ async function handleBridgeCommand(cmd) {
       }
 
       const cls = getDocumentClass(pack.documentName);
-      const created = await cls.create(doc.toObject());
+      const created = await cls.create(doc.toObject(), { renderSheet: false });
       return {
         importedTo: 'world',
         documentType: pack.documentName,
@@ -683,7 +690,9 @@ async function handleBridgeCommand(cmd) {
           ],
         };
         if (folderId) jData.folder = folderId;
-        journal = await JournalEntry.implementation.create(jData);
+        journal = await JournalEntry.implementation.create(jData, {
+          renderSheet: false,
+        });
         return {
           created: true,
           journalId: journal.id,
@@ -715,6 +724,7 @@ async function handleBridgeCommand(cmd) {
             text: { content: payload.content, format: 1 },
           },
         ],
+        { renderSheet: false },
       );
       return {
         addedPage: true,
@@ -773,12 +783,15 @@ async function handleBridgeCommand(cmd) {
         range: [idx + 1, idx + 1],
       }));
 
-      const table = await RollTable.implementation.create({
-        name: payload.name,
-        description: payload.description || '',
-        formula: payload.formula || `1d${items.length}`,
-        results,
-      });
+      const table = await RollTable.implementation.create(
+        {
+          name: payload.name,
+          description: payload.description || '',
+          formula: payload.formula || `1d${items.length}`,
+          results,
+        },
+        { renderSheet: false },
+      );
 
       let drawn = null;
       if (payload.roll_now !== false) {
@@ -946,7 +959,12 @@ async function handleBridgeCommand(cmd) {
         folder =
           game.folders.find((f) => f.type === 'Actor' && f.name === folder_name)
             ?.id ||
-          (await Folder.create({ name: folder_name, type: 'Actor' }))?.id;
+          (
+            await Folder.create(
+              { name: folder_name, type: 'Actor' },
+              { renderSheet: false },
+            )
+          )?.id;
       }
 
       const members = memberIds
@@ -954,27 +972,30 @@ async function handleBridgeCommand(cmd) {
         .filter(Boolean)
         .map((a) => ({ uuid: a.uuid }));
 
-      const actor = await Actor.create({
-        name,
-        type: 'faction',
-        img,
-        folder,
-        system: {
-          identifier: identifier || name.slugify({ strict: true }),
-          type: { value: kind },
-          description: { full: description, summary: '' },
-          ranks: systemRanks,
-          members,
-        },
-        flags: {
-          'faction-standing': {
-            color,
-            progressMax,
-            cap,
-            ranks: flagRanks,
+      const actor = await Actor.create(
+        {
+          name,
+          type: 'faction',
+          img,
+          folder,
+          system: {
+            identifier: identifier || name.slugify({ strict: true }),
+            type: { value: kind },
+            description: { full: description, summary: '' },
+            ranks: systemRanks,
+            members,
+          },
+          flags: {
+            'faction-standing': {
+              color,
+              progressMax,
+              cap,
+              ranks: flagRanks,
+            },
           },
         },
-      });
+        { renderSheet: false },
+      );
 
       return {
         created: true,
