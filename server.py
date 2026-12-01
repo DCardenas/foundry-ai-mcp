@@ -293,33 +293,53 @@ async def create_actor(
 @mcp.tool()
 async def update_actor(
     actor_name_or_id: str,
-    updates: dict[str, Any] | None = None,
-    items_to_create: list[dict[str, Any]] | None = None,
-    image_url: str = "",
-    image_base64: str = "",
+    updates: dict[str, Any],
+) -> dict[str, Any]:
+    """Update a Foundry VTT actor's sheet fields and stats (use update_actor_items for inventory/spells/features, and set_actor_portrait for art).
+    Common D&D 5e dot-paths in updates: 'name', 'system.abilities.str.value', 'system.attributes.hp.max', 'system.attributes.hp.temp', 'system.attributes.ac.flat', 'system.attributes.movement.walk', 'system.currency.gp', 'system.details.xp.value', 'system.details.biography.value'.
+    """
+    return await execute_in_foundry(
+        "update_actor",
+        {
+            "query": actor_name_or_id,
+            "updates": updates,
+        },
+    )
+
+
+@mcp.tool()
+async def set_actor_portrait(
+    actor_name_or_id: str,
+    image_url: str,
     image_filename: str = "",
     update_token_image: bool = True,
 ) -> dict[str, Any]:
-    """Update a Foundry VTT actor's fields, add items/features/weapons, and/or fetch a portrait image from image_url (or image_base64) to apply to the actor and prototype token."""
-    resolved_b64 = image_base64
+    """Set a Foundry VTT actor's portrait (and optionally prototype + active scene token art) from an HTTP(S) image URL or an internal Foundry asset path."""
+    image_source = image_url.strip()
+    if not image_source:
+        return {"error": "image_url cannot be empty."}
+
+    resolved_b64 = ""
+    resolved_path = ""
     resolved_filename = image_filename
 
-    if image_url and not resolved_b64:
+    if image_source.lower().startswith(("http://", "https://")):
         try:
-            resolved_b64, ext = await fetch_image_as_base64(image_url)
+            resolved_b64, ext = await fetch_image_as_base64(image_source)
             if not resolved_filename:
                 slug = "".join(c if c.isalnum() else "-" for c in actor_name_or_id.lower()).strip("-")
                 resolved_filename = f"{slug or 'actor'}-{int(time.time())}.{ext}"
         except Exception as exc:
             return {"error": f"Failed to fetch image_url: {exc}"}
+    else:
+        resolved_path = image_source
 
     return await execute_in_foundry(
-        "update_actor",
+        "set_actor_portrait",
         {
             "query": actor_name_or_id,
-            "updates": updates or {},
-            "items_to_create": items_to_create or [],
             "image_base64": resolved_b64,
+            "image_path": resolved_path,
             "image_filename": resolved_filename,
             "update_token_image": update_token_image,
         },

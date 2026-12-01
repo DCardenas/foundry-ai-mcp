@@ -14,6 +14,7 @@ import './read_journal.js';
 import './roll_dice.js';
 import './search_compendium.js';
 import './send_chat_message.js';
+import './set_actor_portrait.js';
 import './set_scene_atmosphere.js';
 import './spawn_tokens.js';
 import './update_actor.js';
