@@ -1,5 +1,5 @@
-import './tools/index';
-import { getTool } from './tools/registry';
+import './tools/index.js';
+import { getTool } from './tools/registry.js';
 
 const BRIDGE_URL = 'https://foundry.cardenas.family/foundry-bridge';
 let isPolling = false;

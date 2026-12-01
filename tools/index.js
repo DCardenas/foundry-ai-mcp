@@ -1,1 +1,1 @@
-import './get_active_scene';
+import './get_active_scene.js';

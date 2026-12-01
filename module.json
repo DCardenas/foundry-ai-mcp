@@ -12,10 +12,6 @@
       "name": "Daniel Cardenas"
     }
   ],
-  "esmodules": [
-    "main.js"
-  ],
-  "styles": [
-    "styles/ai-companion.css"
-  ]
+  "esmodules": ["main.js"],
+  "styles": ["styles/ai-companion.css"]
 }
