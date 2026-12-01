@@ -1,1 +1,22 @@
+import './create_actor.js';
+import './create_and_roll_table.js';
+import './create_faction.js';
+import './create_item.js';
+import './create_or_update_journal.js';
 import './get_active_scene.js';
+import './get_actor_details.js';
+import './get_combat_tracker.js';
+import './import_from_compendium.js';
+import './list_actors.js';
+import './list_journals.js';
+import './manage_combat.js';
+import './read_journal.js';
+import './roll_dice.js';
+import './search_compendium.js';
+import './send_chat_message.js';
+import './set_scene_atmosphere.js';
+import './spawn_tokens.js';
+import './update_actor.js';
+import './update_token_hp.js';
+
+export { getTool } from './registry.js';
