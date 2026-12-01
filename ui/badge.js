@@ -1,3 +1,5 @@
+import { BRIDGE_URL } from '../bridge_url.js';
+
 let lastPollOkAt = null;
 
 export function mountBridgeStatusIndicator() {

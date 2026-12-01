@@ -1,7 +1,7 @@
+import { BRIDGE_URL } from './bridge_url.js';
 import { getTool } from './tools/index.js';
 import { mountBridgeStatusIndicator, setBridgeStatus } from './ui/badge.js';
 
-const BRIDGE_URL = 'https://foundry.cardenas.family/foundry-bridge';
 let isPolling = false;
 
 async function handleBridgeCommand(cmd) {
