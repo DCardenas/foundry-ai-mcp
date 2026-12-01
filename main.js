@@ -1,3 +1,4 @@
+import './tools/index';
 import { getTool } from './tools/registry';
 
 const BRIDGE_URL = 'https://foundry.cardenas.family/foundry-bridge';
