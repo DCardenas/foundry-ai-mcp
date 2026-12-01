@@ -17,6 +17,7 @@ import './send_chat_message.js';
 import './set_scene_atmosphere.js';
 import './spawn_tokens.js';
 import './update_actor.js';
+import './update_actor_items.js';
 import './update_token_hp.js';
 
 export { getTool } from './registry.js';

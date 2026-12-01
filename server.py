@@ -328,6 +328,36 @@ async def update_actor(
 
 
 @mcp.tool()
+async def update_actor_items(
+    actor_name_or_id: str,
+    items_to_add: list[dict[str, Any]] | None = None,
+    items_to_update: list[dict[str, Any]] | None = None,
+    items_to_remove: list[str] | None = None,
+    delete_all_matches: bool = False,
+    auto_remove_empty: bool = False,
+) -> dict[str, Any]:
+    """Batch-manage items, weapons, spells, consumables, and features on a Foundry VTT actor in one call.
+    - items_to_add: list of new item dicts (e.g. {'name': 'Longsword', 'type': 'weapon', 'system': {...}}).
+    - items_to_update: list of patch dicts targeting existing items via 'query' (item ID or name), supporting 'quantity', 'quantity_delta' (e.g. -1), 'equipped' (bool), 'attuned' (bool), 'prepared' (bool), 'new_name', 'remove_if_zero' (bool), and nested 'system' dicts.
+    - items_to_remove: list of item names or IDs to delete off the actor.
+    - delete_all_matches: if True, removes every matching item per entry in items_to_remove instead of just one.
+    - auto_remove_empty: if True, automatically deletes updated items whose quantity drops to 0 or below.
+    """
+    return await execute_in_foundry(
+        "update_actor_items",
+        {
+            "actor_query": actor_name_or_id,
+            "items_to_add": items_to_add or [],
+            "items_to_update": items_to_update or [],
+            "items_to_remove": items_to_remove or [],
+            "delete_all_matches": delete_all_matches,
+            "auto_remove_empty": auto_remove_empty,
+        },
+        timeout=30.0,
+    )
+
+
+@mcp.tool()
 async def create_item(
     name: str,
     item_type: str = "equipment",
