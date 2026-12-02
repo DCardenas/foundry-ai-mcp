@@ -1,22 +1,25 @@
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import secrets
+import socket
 import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode, urljoin, urlparse
 
 import aiohttp
+import aiohttp.abc
 import uvicorn
 from aiohttp import web
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import CallToolResult, ImageContent, TextContent
+from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
@@ -72,13 +75,43 @@ BRIDGE_PORT = int(os.getenv("FOUNDRY_BRIDGE_PORT", "3000"))
 
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://foundry.cardenas.family").rstrip("/")
 OAUTH_CLIENT_ID = os.getenv("FOUNDRY_OAUTH_CLIENT_ID", "foundry-gemini-client")
-OAUTH_CLIENT_SECRET = os.getenv("FOUNDRY_OAUTH_CLIENT_SECRET", "CHANGE_ME_TO_A_STRONG_SECRET")
+_DEFAULT_CLIENT_SECRET = "CHANGE_ME_TO_A_STRONG_SECRET"
+OAUTH_CLIENT_SECRET = os.getenv("FOUNDRY_OAUTH_CLIENT_SECRET", _DEFAULT_CLIENT_SECRET)
+# Comma-separated exact redirect URIs (or prefixes ending in '*') that /authorize may redirect to.
+OAUTH_ALLOWED_REDIRECT_URIS = [
+    u.strip() for u in os.getenv("OAUTH_ALLOWED_REDIRECT_URIS", "").split(",") if u.strip()
+]
+# Require PKCE code_challenge on /authorize (off by default so confidential Gemini clients without PKCE keep working;
+# when code_challenge IS provided, PKCE verification is always enforced).
+OAUTH_REQUIRE_PKCE = os.getenv("OAUTH_REQUIRE_PKCE", "0").strip().lower() in {"1", "true", "yes"}
+
+# Shared secret the Foundry GM browser module must send as `X-Bridge-Token` on /poll, /result, /health.
+BRIDGE_TOKEN = os.getenv("FOUNDRY_BRIDGE_TOKEN", "").strip()
+BRIDGE_BATCH_SIZE = int(os.getenv("FOUNDRY_BRIDGE_BATCH_SIZE", "10"))
+
+# Server-side image fetch limits (SSRF + memory protection).
+MAX_IMAGE_BYTES = int(os.getenv("MAX_IMAGE_BYTES", str(15 * 1024 * 1024)))
+IMAGE_FETCH_ALLOW_PRIVATE = os.getenv("IMAGE_FETCH_ALLOW_PRIVATE", "0").strip().lower() in {"1", "true", "yes"}
 
 CORS_HEADERS = {
     "Access-Control-Allow-Origin": PUBLIC_BASE_URL,
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Allow-Headers": "Content-Type, X-Bridge-Token",
+    "Vary": "Origin",
 }
+
+if OAUTH_CLIENT_SECRET == _DEFAULT_CLIENT_SECRET:
+    print("SECURITY WARNING: FOUNDRY_OAUTH_CLIENT_SECRET is the built-in default. Set a strong secret in .env.")
+if not BRIDGE_TOKEN:
+    print(
+        "SECURITY WARNING: FOUNDRY_BRIDGE_TOKEN is not set; the Foundry bridge (/poll, /result) accepts "
+        "unauthenticated requests. Set it in .env and in the AI Companion module settings."
+    )
+if not OAUTH_ALLOWED_REDIRECT_URIS:
+    print(
+        "SECURITY WARNING: OAUTH_ALLOWED_REDIRECT_URIS is not set; /authorize will redirect to any URI. "
+        "Observed redirect URIs are logged so you can add them."
+    )
 
 
 def load_tokens() -> dict[str, float]:
@@ -109,19 +142,111 @@ ACCESS_TOKENS: dict[str, float] = load_tokens()
 # Loop-safe command bridge state
 PENDING_COMMANDS: list[dict[str, Any]] = []
 PENDING_RESULTS: dict[str, asyncio.Future[Any]] = {}
+DISPATCHED_COMMANDS: set[str] = set()
 COMMAND_EVENT: asyncio.Event | None = None
 
+# Bridge actions that never mutate world state and may run concurrently in the GM browser.
+# (capture_scene_snapshot is excluded: it manipulates the shared canvas stage/view.)
+READ_ONLY_ACTIONS = {
+    "get_combat_tracker",
+    "list_actors",
+    "get_actor_details",
+    "list_compendiums",
+    "search_compendium",
+    "list_journals",
+    "read_journal",
+    "list_scenes",
+    "get_scene",
+}
 
-async def fetch_image_as_base64(url: str) -> tuple[str, str]:
-    """Download an image server-side and return (base64_str, inferred_ext)."""
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+
+class PublicOnlyResolver(aiohttp.abc.AbstractResolver):
+    """aiohttp resolver that refuses hostnames resolving to private/loopback/link-local addresses.
+    Resolving and connecting through the same answer closes the DNS-rebinding TOCTOU gap.
+    """
+
+    def __init__(self) -> None:
+        self._inner = aiohttp.ThreadedResolver()
+
+    async def resolve(self, host: str, port: int = 0, family: int = socket.AF_INET) -> list[dict[str, Any]]:
+        infos = await self._inner.resolve(host, port, family)
+        if not IMAGE_FETCH_ALLOW_PRIVATE:
+            for info in infos:
+                if not _is_public_ip(info["host"]):
+                    raise RuntimeError(f"Refusing to fetch from non-public address for host '{host}'")
+        return infos
+
+    async def close(self) -> None:
+        await self._inner.close()
+
+
+def _validate_fetch_url(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise RuntimeError("Only absolute http(s) image URLs are allowed")
+    host = parsed.hostname
+    try:
+        ipaddress.ip_address(host)
+        is_literal = True
+    except ValueError:
+        is_literal = False
+    if is_literal and not IMAGE_FETCH_ALLOW_PRIVATE and not _is_public_ip(host):
+        raise RuntimeError("Refusing to fetch from a non-public IP address")
+    if not is_literal and host.lower() in {"localhost", "localhost.localdomain"} and not IMAGE_FETCH_ALLOW_PRIVATE:
+        raise RuntimeError("Refusing to fetch from localhost")
+    return url
+
+
+async def fetch_image_as_base64(url: str, max_redirects: int = 5) -> tuple[str, str]:
+    """Download an image server-side (public hosts only, size-capped) and return (base64_str, inferred_ext)."""
     timeout = aiohttp.ClientTimeout(total=20)
-    headers = {"User-Agent": "Foundry-MCP-Bridge/1.0"}
-    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-        async with session.get(url, allow_redirects=True) as resp:
-            if resp.status >= 400:
-                raise RuntimeError(f"Failed to download image URL (HTTP {resp.status})")
-            content_type = resp.headers.get("Content-Type", "").lower()
-            raw = await resp.read()
+    headers = {"User-Agent": "Foundry-MCP-Bridge/1.0", "Accept": "image/*"}
+    connector = aiohttp.TCPConnector(resolver=PublicOnlyResolver())
+    current = _validate_fetch_url(url)
+
+    async with aiohttp.ClientSession(timeout=timeout, headers=headers, connector=connector) as session:
+        for _ in range(max_redirects + 1):
+            async with session.get(current, allow_redirects=False) as resp:
+                if resp.status in {301, 302, 303, 307, 308}:
+                    location = resp.headers.get("Location", "")
+                    if not location:
+                        raise RuntimeError("Redirect without Location header")
+                    current = _validate_fetch_url(urljoin(current, location))
+                    continue
+                if resp.status >= 400:
+                    raise RuntimeError(f"Failed to download image URL (HTTP {resp.status})")
+
+                content_type = resp.headers.get("Content-Type", "").lower()
+                if content_type and not (
+                    content_type.startswith("image/") or content_type.startswith("application/octet-stream")
+                ):
+                    raise RuntimeError(f"URL did not return an image (Content-Type: {content_type})")
+
+                declared = resp.headers.get("Content-Length")
+                if declared and declared.isdigit() and int(declared) > MAX_IMAGE_BYTES:
+                    raise RuntimeError(f"Image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MB limit")
+
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    total += len(chunk)
+                    if total > MAX_IMAGE_BYTES:
+                        raise RuntimeError(f"Image exceeds {MAX_IMAGE_BYTES // (1024 * 1024)} MB limit")
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
+                break
+        else:
+            raise RuntimeError("Too many redirects")
 
     if "jpeg" in content_type or "jpg" in content_type:
         ext = "jpg"
@@ -130,7 +255,7 @@ async def fetch_image_as_base64(url: str) -> tuple[str, str]:
     elif "png" in content_type:
         ext = "png"
     else:
-        path_ext = Path(urlparse(url).path).suffix.lstrip(".").lower()
+        path_ext = Path(urlparse(current).path).suffix.lstrip(".").lower()
         ext = path_ext if path_ext in {"png", "jpg", "jpeg", "webp"} else "png"
 
     return base64.b64encode(raw).decode("ascii"), ext
@@ -143,11 +268,14 @@ async def execute_in_foundry(action: str, payload: dict[str, Any], timeout: floa
     fut: asyncio.Future[Any] = loop.create_future()
     PENDING_RESULTS[cmd_id] = fut
 
-    PENDING_COMMANDS.append({
+    cmd = {
         "id": cmd_id,
         "action": action,
         "payload": payload,
-    })
+        "readOnly": action in READ_ONLY_ACTIONS,
+        "expiresAt": time.time() + timeout,
+    }
+    PENDING_COMMANDS.append(cmd)
     if COMMAND_EVENT is not None:
         COMMAND_EVENT.set()
 
@@ -155,52 +283,98 @@ async def execute_in_foundry(action: str, payload: dict[str, Any], timeout: floa
         return await asyncio.wait_for(fut, timeout=timeout)
     except asyncio.TimeoutError:
         PENDING_RESULTS.pop(cmd_id, None)
+        was_dispatched = cmd_id in DISPATCHED_COMMANDS
+        # Never let a timed-out command execute later when a GM reconnects.
+        if cmd in PENDING_COMMANDS:
+            PENDING_COMMANDS.remove(cmd)
+        if was_dispatched:
+            return {
+                "error": (
+                    f"Foundry received '{action}' but did not respond within {int(timeout)}s. "
+                    "The action may still have completed; inspect world state before retrying."
+                )
+            }
         return {
             "error": (
-                "Timed out waiting for Foundry VTT browser client. "
-                "Verify a GM is logged into the active world with the AI Companion module enabled."
+                "No Foundry GM client picked up the command. Verify a GM is logged into the active world "
+                "with the AI Companion module enabled and a matching bridge token."
             )
         }
+    finally:
+        DISPATCHED_COMMANDS.discard(cmd_id)
 
 
 # --- Foundry Bridge HTTP Handlers (Port 3000) ---
+def _bridge_authorized(request: web.Request) -> bool:
+    if not BRIDGE_TOKEN:
+        return True
+    supplied = request.headers.get("X-Bridge-Token", "")
+    return bool(supplied) and secrets.compare_digest(supplied, BRIDGE_TOKEN)
+
+
+def _bridge_unauthorized() -> web.Response:
+    return web.json_response({"error": "unauthorized"}, status=401, headers=CORS_HEADERS)
+
+
+def _drain_commands(max_items: int) -> list[dict[str, Any]]:
+    """Pop up to `max_items` unexpired commands and mark them dispatched."""
+    now = time.time()
+    batch: list[dict[str, Any]] = []
+    while PENDING_COMMANDS and len(batch) < max_items:
+        cmd = PENDING_COMMANDS.pop(0)
+        if cmd.get("expiresAt", now + 1) <= now:
+            continue
+        DISPATCHED_COMMANDS.add(cmd["id"])
+        batch.append(cmd)
+    if not PENDING_COMMANDS and COMMAND_EVENT is not None:
+        COMMAND_EVENT.clear()
+    return batch
+
+
 async def handle_bridge_options(request: web.Request) -> web.Response:
     return web.Response(status=204, headers=CORS_HEADERS)
 
 
 async def handle_bridge_poll(request: web.Request) -> web.Response:
-    """Long-poll endpoint called by Foundry VTT's main.js every ~15s."""
+    """Long-poll endpoint for the Foundry GM module. `?batch=1` returns up to BRIDGE_BATCH_SIZE commands."""
     global COMMAND_EVENT
+    if not _bridge_authorized(request):
+        return _bridge_unauthorized()
     if COMMAND_EVENT is None:
         COMMAND_EVENT = asyncio.Event()
 
-    if PENDING_COMMANDS:
-        cmd = PENDING_COMMANDS.pop(0)
-        if not PENDING_COMMANDS:
-            COMMAND_EVENT.clear()
-        return web.json_response({"command": cmd}, headers=CORS_HEADERS)
+    batch_mode = request.query.get("batch") == "1"
+    max_items = BRIDGE_BATCH_SIZE if batch_mode else 1
+
+    def respond(cmds: list[dict[str, Any]]) -> web.Response:
+        if batch_mode:
+            return web.json_response({"commands": cmds}, headers=CORS_HEADERS)
+        return web.json_response({"command": cmds[0] if cmds else None}, headers=CORS_HEADERS)
+
+    cmds = _drain_commands(max_items)
+    if cmds:
+        return respond(cmds)
 
     try:
         await asyncio.wait_for(COMMAND_EVENT.wait(), timeout=15.0)
     except asyncio.TimeoutError:
-        return web.json_response({"command": None}, headers=CORS_HEADERS)
+        return respond([])
 
-    if PENDING_COMMANDS:
-        cmd = PENDING_COMMANDS.pop(0)
-        if not PENDING_COMMANDS:
-            COMMAND_EVENT.clear()
-        return web.json_response({"command": cmd}, headers=CORS_HEADERS)
-
-    return web.json_response({"command": None}, headers=CORS_HEADERS)
+    return respond(_drain_commands(max_items))
 
 
 async def handle_bridge_result(request: web.Request) -> web.Response:
     """Endpoint where Foundry VTT posts back execution results."""
-    data = await request.json()
+    if not _bridge_authorized(request):
+        return _bridge_unauthorized()
+    try:
+        data = await request.json()
+    except (json.JSONDecodeError, aiohttp.ContentTypeError):
+        return web.json_response({"error": "invalid JSON"}, status=400, headers=CORS_HEADERS)
     cmd_id = data.get("id")
     fut = PENDING_RESULTS.pop(cmd_id, None)
     if fut and not fut.done():
-        if "error" in data and data["error"]:
+        if data.get("error"):
             fut.set_result({"error": data["error"]})
         else:
             fut.set_result(data.get("result", {"status": "ok"}))
@@ -208,6 +382,8 @@ async def handle_bridge_result(request: web.Request) -> web.Response:
 
 
 async def handle_bridge_health(request: web.Request) -> web.Response:
+    if not _bridge_authorized(request):
+        return _bridge_unauthorized()
     return web.json_response(
         {"status": "ok", "queued": len(PENDING_COMMANDS), "pending": len(PENDING_RESULTS)},
         headers=CORS_HEADERS,
@@ -242,7 +418,7 @@ mcp = MCPServer(
     "foundry-vtt",
     instructions=(
         "Control and inspect the active Foundry VTT world (D&D 5e). "
-        "Read foundry://reference/dnd5e-schemas or foundry://reference/scene-elements when constructing complex statblocks, factions, or scene elements."
+        "Call get_reference(topic) when constructing complex D&D 5e statblocks, factions, or scene elements."
     ),
     lifespan=lifespan,
 )
@@ -266,11 +442,34 @@ def prune_payload(val: Any) -> Any:
 
 
 def to_tool_result(data: Any) -> CallToolResult:
-    """Serialize pruned dict responses as compact JSON TextContent without outputSchema bloat."""
+    """Serialize pruned responses as compact JSON TextContent; `{"error": ...}` payloads set isError=True."""
     compact = prune_payload(data)
+    is_error = isinstance(compact, dict) and bool(compact.get("error"))
     return CallToolResult(
-        content=[TextContent(type="text", text=json.dumps(compact, separators=(",", ":")))]
+        content=[TextContent(type="text", text=json.dumps(compact, separators=(",", ":")))],
+        isError=is_error,
     )
+
+
+def _hints(**hints: bool) -> ToolAnnotations:
+    """Build ToolAnnotations from camelCase wire names, emitting only non-default hints to save tokens.
+    Spec defaults: readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True.
+    """
+    return ToolAnnotations.model_validate(hints)
+
+
+# Annotation presets (see MCP spec "Tool Annotations").
+READ_ONLY = _hints(readOnlyHint=True, openWorldHint=False)
+# Additive writes: create new documents/messages; repeated calls create duplicates.
+ADDITIVE = _hints(destructiveHint=False, openWorldHint=False)
+ADDITIVE_FETCH = _hints(destructiveHint=False)
+# Field patches that overwrite values in place; repeating the same call has no extra effect.
+PATCH = _hints(destructiveHint=False, idempotentHint=True, openWorldHint=False)
+PATCH_FETCH = _hints(destructiveHint=False, idempotentHint=True)
+# Can overwrite content or delete documents.
+DESTRUCTIVE = _hints(openWorldHint=False)
+DESTRUCTIVE_IDEMPOTENT = _hints(idempotentHint=True, openWorldHint=False)
+DESTRUCTIVE_FETCH = _hints()
 
 
 @mcp.resource("foundry://reference/dnd5e-schemas")
@@ -312,13 +511,50 @@ def reference_scene_elements() -> str:
     )
 
 
-@mcp.tool()
+@mcp.prompt()
+def prep_encounter(journal_name: str, party_level: int = 3, party_size: int = 4) -> str:
+    """Build a combat encounter on the active scene from a Foundry journal entry."""
+    return (
+        f"Prepare a D&D 5e encounter for {party_size} level-{party_level} characters.\n"
+        f"1. Call read_journal(journal_name_or_id='{journal_name}') and identify the creatures and setting.\n"
+        "2. Use search_compendium to find matching Actor statblocks; import_from_compendium any that are missing.\n"
+        "3. Call get_scene() to check dimensions and existing tokens, then spawn_tokens at sensible grid positions (hidden=True).\n"
+        "4. Call manage_combat(action='create_encounter') with the spawned token names.\n"
+        "Summarize the encounter difficulty and token placements. Ask before revealing hidden tokens."
+    )
+
+
+@mcp.prompt()
+def session_recap(session_notes: str, journal_name: str = "Session Recaps") -> str:
+    """Turn raw session notes into a formatted recap journal page."""
+    return (
+        "Write a concise, player-facing session recap from these notes:\n\n"
+        f"{session_notes}\n\n"
+        "Use short HTML sections (<h2>, <p>, <ul>) covering key events, NPCs met, loot, and open threads. "
+        f"Save it with create_or_update_journal(journal_name='{journal_name}', page_title='<session date or title>', html_content=...)."
+    )
+
+
+@mcp.tool(annotations=READ_ONLY)
+async def get_reference(
+    topic: Literal["dnd5e_schemas", "scene_elements"],
+) -> CallToolResult:
+    """Fetch Foundry D&D 5e dot-paths/item/faction schemas (`dnd5e_schemas`) or scene grid/wall/light/element specs (`scene_elements`) on demand."""
+    text = (
+        reference_dnd5e_schemas()
+        if topic == "dnd5e_schemas"
+        else reference_scene_elements()
+    )
+    return CallToolResult(content=[TextContent(type="text", text=text)])
+
+
+@mcp.tool(annotations=READ_ONLY)
 async def get_combat_tracker() -> CallToolResult:
     """Get the active combat encounter (round, turn, initiative order, and combatant HP)."""
     return to_tool_result(await execute_in_foundry("get_combat_tracker", {}))
 
 
-@mcp.tool()
+@mcp.tool(annotations=DESTRUCTIVE)
 async def manage_combat(
     action: Literal[
         "create_encounter",
@@ -344,7 +580,7 @@ async def manage_combat(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_actors(
     actor_type: str = "",
     query: str = "",
@@ -360,7 +596,7 @@ async def list_actors(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_actor_details(
     actor_name_or_id: str,
     include: list[Literal["biography", "items_detail", "raw_system"]] | None = None,
@@ -374,7 +610,7 @@ async def get_actor_details(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE)
 async def create_actor(
     name: str,
     actor_type: str = "npc",
@@ -398,7 +634,7 @@ async def create_actor(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=PATCH)
 async def update_actor(
     actor_name_or_id: str,
     updates: dict[str, Any],
@@ -412,7 +648,7 @@ async def update_actor(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=PATCH_FETCH)
 async def set_actor_portrait(
     actor_name_or_id: str,
     image_url: str,
@@ -454,7 +690,7 @@ async def set_actor_portrait(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=PATCH)
 async def update_token_hp(token_name_or_id: str, new_hp: int) -> CallToolResult:
     """Set current hit points (`system.attributes.hp.value`) on a placed scene token or world actor."""
     return to_tool_result(
@@ -465,7 +701,7 @@ async def update_token_hp(token_name_or_id: str, new_hp: int) -> CallToolResult:
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=DESTRUCTIVE)
 async def update_actor_items(
     actor_name_or_id: str,
     items_to_add: list[dict[str, Any]] | None = None,
@@ -491,7 +727,7 @@ async def update_actor_items(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE)
 async def create_item(
     name: str,
     item_type: str = "equipment",
@@ -514,7 +750,7 @@ async def create_item(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=PATCH)
 async def upsert_faction(
     name: str,
     pack_id: str = "",
@@ -568,7 +804,7 @@ async def upsert_faction(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_compendiums(
     document_type: str = "",
     package_type: Literal["", "world", "system", "module"] = "",
@@ -582,7 +818,7 @@ async def list_compendiums(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=DESTRUCTIVE)
 async def manage_compendium_pack(
     action: Literal["create", "update", "delete"],
     pack_id_or_label: str,
@@ -610,7 +846,7 @@ async def manage_compendium_pack(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=DESTRUCTIVE)
 async def update_compendium_entries(
     pack_id: str,
     documents_to_add: list[dict[str, Any]] | None = None,
@@ -636,7 +872,7 @@ async def update_compendium_entries(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def search_compendium(
     query: str,
     document_type: str = "",
@@ -657,7 +893,7 @@ async def search_compendium(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE)
 async def import_from_compendium(
     pack_id: str,
     document_id: str,
@@ -676,7 +912,7 @@ async def import_from_compendium(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_journals(
     query: str = "",
     folder_name: str = "",
@@ -691,7 +927,7 @@ async def list_journals(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def read_journal(
     journal_name_or_id: str,
     page_name_or_id: str = "",
@@ -712,7 +948,7 @@ async def read_journal(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
 async def create_or_update_journal(
     journal_name: str,
     page_title: str,
@@ -733,7 +969,7 @@ async def create_or_update_journal(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE)
 async def create_and_roll_table(
     name: str,
     entries: list[str],
@@ -756,7 +992,7 @@ async def create_and_roll_table(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE)
 async def roll_dice(
     formula: str,
     flavor: str = "",
@@ -771,7 +1007,7 @@ async def roll_dice(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE)
 async def send_chat_message(
     content: str,
     speaker: str = "Game Master",
@@ -802,7 +1038,7 @@ async def _resolve_map_image(image_url: str, label_hint: str) -> tuple[str, str,
     return "", source, "", None
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def list_scenes(
     folder_name: str = "",
     navigation_only: bool = False,
@@ -816,7 +1052,7 @@ async def list_scenes(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 async def get_scene(
     scene_name_or_id: str = "",
     include: list[
@@ -833,7 +1069,7 @@ async def get_scene(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE)
 async def spawn_tokens(
     spawns: list[dict[str, Any]],
     scene_name_or_id: str = "",
@@ -847,7 +1083,7 @@ async def spawn_tokens(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADDITIVE_FETCH)
 async def create_scene(
     name: str,
     background_url: str = "",
@@ -911,7 +1147,7 @@ async def create_scene(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=DESTRUCTIVE_FETCH)
 async def update_scene(
     scene_name_or_id: str = "",
     background_url: str = "",
@@ -979,7 +1215,7 @@ async def update_scene(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=DESTRUCTIVE)
 async def update_scene_elements(
     scene_name_or_id: str = "",
     add: dict[str, list[dict[str, Any]]] | None = None,
@@ -1030,7 +1266,7 @@ async def update_scene_elements(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=DESTRUCTIVE_IDEMPOTENT)
 async def delete_scene(
     scene_name_or_id: str,
     allow_active: bool = False,
@@ -1072,7 +1308,7 @@ def _store_snapshot(raw_bytes: bytes, mime_type: str) -> str:
     return f"{PUBLIC_BASE_URL}/snapshots/{filename}"
 
 
-@mcp.tool()
+@mcp.tool(annotations=PATCH)
 async def capture_scene_snapshot(
     scene_name_or_id: str = "",
     mode: Literal["scene", "viewport", "region"] = "scene",
@@ -1140,6 +1376,46 @@ async def capture_scene_snapshot(
     )
 
 
+def _clean_schema_for_gemini(node: Any) -> Any:
+    """Recursively strip Pydantic `title`, unwrap nullable `anyOf`, and drop `additionalProperties` for Gemini compatibility & token efficiency."""
+    if isinstance(node, list):
+        return [_clean_schema_for_gemini(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+
+    out: dict[str, Any] = {}
+    for k, v in node.items():
+        if k == "title" or k == "additionalProperties":
+            continue
+        out[k] = _clean_schema_for_gemini(v)
+
+    any_of = out.get("anyOf")
+    if isinstance(any_of, list):
+        non_null = [b for b in any_of if not (isinstance(b, dict) and b.get("type") == "null")]
+        if len(non_null) == 1 and isinstance(non_null[0], dict):
+            out.pop("anyOf", None)
+            if out.get("default") is None:
+                out.pop("default", None)
+            merged = dict(non_null[0])
+            merged.update(out)
+            out = merged
+
+    return out
+
+
+def optimize_schemas_for_gemini(server_inst: MCPServer) -> None:
+    """Normalize registered tool input schemas in-place for Gemini function calling and minimal tools/list token overhead."""
+    tool_mgr = getattr(server_inst, "_tool_manager", None)
+    if tool_mgr is None or not hasattr(tool_mgr, "list_tools"):
+        return
+    for tool in tool_mgr.list_tools():
+        if isinstance(getattr(tool, "parameters", None), dict):
+            tool.parameters = _clean_schema_for_gemini(tool.parameters)
+
+
+optimize_schemas_for_gemini(mcp)
+
+
 @mcp.custom_route("/snapshots/{filename}", methods=["GET"])
 async def serve_snapshot(request: Request) -> Response:
     filename = request.path_params.get("filename", "")
@@ -1186,6 +1462,19 @@ async def oauth_protected_resource(request: Request) -> Response:
     })
 
 
+def _redirect_uri_allowed(redirect_uri: str) -> bool:
+    if not OAUTH_ALLOWED_REDIRECT_URIS:
+        print(f"OAUTH: allowing unlisted redirect_uri (add to OAUTH_ALLOWED_REDIRECT_URIS): {redirect_uri}")
+        return True
+    for allowed in OAUTH_ALLOWED_REDIRECT_URIS:
+        if allowed.endswith("*"):
+            if redirect_uri.startswith(allowed[:-1]):
+                return True
+        elif redirect_uri == allowed:
+            return True
+    return False
+
+
 @mcp.custom_route("/authorize", methods=["GET"])
 async def oauth_authorize(request: Request) -> Response:
     client_id = request.query_params.get("client_id", "")
@@ -1198,6 +1487,31 @@ async def oauth_authorize(request: Request) -> Response:
         return JSONResponse({"error": "invalid_client", "error_description": "Unknown client_id"}, status_code=400)
     if not redirect_uri:
         return JSONResponse({"error": "invalid_request", "error_description": "Missing redirect_uri"}, status_code=400)
+    parsed_redirect = urlparse(redirect_uri)
+    if parsed_redirect.scheme not in {"http", "https"} or not parsed_redirect.netloc or parsed_redirect.fragment:
+        return JSONResponse({"error": "invalid_request", "error_description": "Malformed redirect_uri"}, status_code=400)
+    if not _redirect_uri_allowed(redirect_uri):
+        # Do not redirect to an unregistered URI (open-redirect / code-theft protection).
+        return JSONResponse(
+            {"error": "invalid_request", "error_description": "redirect_uri is not registered"},
+            status_code=400,
+        )
+    if not code_challenge:
+        if OAUTH_REQUIRE_PKCE:
+            return JSONResponse(
+                {"error": "invalid_request", "error_description": "PKCE code_challenge is required"},
+                status_code=400,
+            )
+        print("OAUTH: /authorize called without PKCE code_challenge (set OAUTH_REQUIRE_PKCE=1 to enforce).")
+    if code_challenge_method not in {"S256", "plain"}:
+        return JSONResponse(
+            {"error": "invalid_request", "error_description": "Unsupported code_challenge_method"},
+            status_code=400,
+        )
+
+    now = time.time()
+    for stale in [k for k, v in AUTH_CODES.items() if v["expires_at"] < now]:
+        AUTH_CODES.pop(stale, None)
 
     code = secrets.token_urlsafe(32)
     AUTH_CODES[code] = {
@@ -1205,7 +1519,7 @@ async def oauth_authorize(request: Request) -> Response:
         "redirect_uri": redirect_uri,
         "code_challenge": code_challenge,
         "code_challenge_method": code_challenge_method,
-        "expires_at": time.time() + 300,
+        "expires_at": now + 300,
     }
 
     params = {"code": code}
@@ -1215,10 +1529,13 @@ async def oauth_authorize(request: Request) -> Response:
     return RedirectResponse(url=f"{redirect_uri}{separator}{urlencode(params)}", status_code=302)
 
 
+_SENSITIVE_FORM_KEYS = {"client_secret", "code", "code_verifier", "refresh_token"}
+
+
 @mcp.custom_route("/token", methods=["POST"])
 async def oauth_token(request: Request) -> Response:
     form = await request.form()
-    print("TOKEN REQUEST FORM:", {k: ("***" if "secret" in k else v) for k, v in form.items()})
+    print("TOKEN REQUEST FORM:", {k: ("***" if k in _SENSITIVE_FORM_KEYS else v) for k, v in form.items()})
     grant_type = str(form.get("grant_type", ""))
     client_id = str(form.get("client_id", ""))
     client_secret = str(form.get("client_secret", ""))
@@ -1243,6 +1560,11 @@ async def oauth_token(request: Request) -> Response:
 
         if not entry or entry["expires_at"] < time.time():
             return JSONResponse({"error": "invalid_grant", "error_description": "Invalid or expired code"}, status_code=400)
+        if entry.get("client_id") != client_id:
+            return JSONResponse({"error": "invalid_grant", "error_description": "Code was issued to another client"}, status_code=400)
+        form_redirect = str(form.get("redirect_uri", ""))
+        if form_redirect and form_redirect != entry.get("redirect_uri"):
+            return JSONResponse({"error": "invalid_grant", "error_description": "redirect_uri mismatch"}, status_code=400)
 
         challenge = entry.get("code_challenge", "")
         if challenge:
@@ -1266,7 +1588,6 @@ async def oauth_token(request: Request) -> Response:
 
     access_token = secrets.token_urlsafe(48)
     refresh_token = secrets.token_urlsafe(48)
-    expires_in = 86400 * 30
 
     backend_ttl = 86400 * 30
     ACCESS_TOKENS[access_token] = time.time() + backend_ttl

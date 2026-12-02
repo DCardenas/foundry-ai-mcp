@@ -1,4 +1,5 @@
 import { BRIDGE_URL } from '../bridge_url.js';
+import { bridgeFetch } from '../bridge_client.js';
 
 let lastPollOkAt = null;
 
@@ -17,7 +18,7 @@ export function mountBridgeStatusIndicator() {
 
   badge.addEventListener('click', async () => {
     try {
-      const res = await fetch(`${BRIDGE_URL}/health`, { cache: 'no-store' });
+      const res = await bridgeFetch('/health', { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setBridgeStatus('connected');

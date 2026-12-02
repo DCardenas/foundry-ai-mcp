@@ -203,6 +203,8 @@ def main() -> int:
       )
       ok = status == 200 and isinstance(data, dict) and "error" not in data
       if method == "tools/call":
+          if isinstance(data.get("result"), dict) and data["result"].get("isError"):
+              ok = False
           unwrapped = unwrap_tool_payload(data)
           if isinstance(unwrapped, dict) and unwrapped.get("error"):
               ok = False
@@ -236,9 +238,20 @@ def main() -> int:
         t.get("name") for t in tools_list.get("tools", []) if isinstance(t, dict) and t.get("name")
     ]
     print(f"[INFO] Registered tools ({len(registered_names)}): {', '.join(registered_names)}")
+    unannotated = [
+        t.get("name") for t in tools_list.get("tools", []) if isinstance(t, dict) and not t.get("annotations")
+    ]
+    if unannotated:
+        failures += 1
+        print(f"[FAIL] Tools missing annotations: {', '.join(unannotated)}")
+
+    step_call("resources/list", "resources/list", {})
+    step_call("resources/read", "resources/read", {"uri": "foundry://reference/scene-elements"})
+    step_call("prompts/list", "prompts/list", {})
 
     # Read-only / inspection tools (safe to run repeatedly)
     read_calls: list[tuple[str, dict[str, Any]]] = [
+        ("get_reference", {"topic": "scene_elements"}),
         ("list_scenes", {"folder_name": "", "navigation_only": False}),
         ("get_scene", {"scene_name_or_id": ""}),
         ("get_scene", {"scene_name_or_id": "", "include": ["walls", "lights"]}),
