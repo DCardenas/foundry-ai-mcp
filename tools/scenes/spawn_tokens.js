@@ -1,5 +1,5 @@
-import { findActor } from './helpers.js';
-import { registerTool } from './registry.js';
+import { findActor } from '../helpers.js';
+import { registerTool } from '../registry.js';
 
 async function spawnTokens(game, payload = {}) {
   const scene = game.scenes.active;

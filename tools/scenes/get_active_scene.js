@@ -1,4 +1,4 @@
-import { registerTool } from './registry.js';
+import { registerTool } from '../registry.js';
 
 function getActiveScene(game) {
   const scene = game.scenes.active;

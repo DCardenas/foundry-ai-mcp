@@ -1,4 +1,4 @@
-import { registerTool } from './registry.js';
+import { registerTool } from '../registry.js';
 
 async function sendChatMessage(game, payload = {}) {
   const whisper = payload.whisper_gm

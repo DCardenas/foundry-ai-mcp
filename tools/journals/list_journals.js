@@ -1,4 +1,4 @@
-import { registerTool } from './registry.js';
+import { registerTool } from '../registry.js';
 
 function listJournals(game) {
   return {

@@ -2,8 +2,8 @@ import {
   ensureItemActivities,
   getOrCreateFolder,
   prepareItemDocumentData,
-} from './helpers.js';
-import { registerTool } from './registry.js';
+} from '../helpers.js';
+import { registerTool } from '../registry.js';
 
 async function createActor(game, payload = {}) {
   const folderId = await getOrCreateFolder(game, payload.folder, 'Actor');

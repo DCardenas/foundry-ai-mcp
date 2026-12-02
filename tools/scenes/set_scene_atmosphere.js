@@ -1,4 +1,4 @@
-import { registerTool } from './registry.js';
+import { registerTool } from '../registry.js';
 
 async function setSceneAtmosphere(game, payload = {}) {
   const scene = game.scenes.active;

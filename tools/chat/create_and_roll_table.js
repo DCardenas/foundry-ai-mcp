@@ -1,4 +1,4 @@
-import { registerTool } from './registry.js';
+import { registerTool } from '../registry.js';
 
 async function createAndRollTable(game, payload = {}) {
   const items = payload.entries || [];

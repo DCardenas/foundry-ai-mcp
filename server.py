@@ -424,15 +424,137 @@ async def manage_combat(
 
 
 @mcp.tool()
+async def list_compendiums(
+    document_type: str = "",
+    package_type: str = "",
+) -> dict[str, Any]:
+    """List installed Foundry VTT compendium packs with metadata (packId, label, documentType, packageType, locked state, folder, ownership, and documentCount).
+    Optionally filter by document_type (e.g. 'Actor', 'Item', 'JournalEntry', 'RollTable') or package_type ('world', 'system', 'module').
+    """
+    return await execute_in_foundry(
+        "list_compendiums",
+        {"doc_type": document_type, "package_type": package_type},
+    )
+
+
+@mcp.tool()
+async def create_compendium_pack(
+    label: str,
+    document_type: str = "Item",
+    name: str = "",
+    folder_name: str = "",
+    locked: bool = False,
+    ownership: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Create a new world-level compendium pack in Foundry VTT.
+    - label: Display title shown in the Compendium sidebar (note: Foundry sets label at creation time).
+    - document_type: 'Actor', 'Item', 'JournalEntry', 'RollTable', 'Scene', 'Macro', 'Playlist', 'Cards', or 'Adventure'.
+    - name: Optional machine slug (auto-generated from label if omitted, resulting in packId 'world.<slug>').
+    - folder_name: Optional Compendium sidebar folder to place the pack into.
+    - locked: Whether to lock the pack after creation (defaults to False so entries can be added right away).
+    - ownership: Optional role permission map, e.g. {'PLAYER': 'OBSERVER', 'TRUSTED': 'OBSERVER', 'ASSISTANT': 'OWNER'} using levels NONE, LIMITED, OBSERVER, OWNER.
+    """
+    return await execute_in_foundry(
+        "create_compendium_pack",
+        {
+            "label": label,
+            "doc_type": document_type,
+            "name": name,
+            "folder": folder_name,
+            "locked": locked,
+            "ownership": ownership or {},
+        },
+        timeout=30.0,
+    )
+
+
+@mcp.tool()
+async def update_compendium_pack(
+    pack_id: str,
+    locked: bool | None = None,
+    folder_name: str = "",
+    clear_folder: bool = False,
+    ownership: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Configure an existing Foundry VTT compendium pack's settings (lock/unlock, sidebar folder, and role ownership).
+    - pack_id: Pack collection ID (e.g. 'world.homebrew-items'), slug, or label.
+    - locked: Set False to unlock a pack for editing/deletion, or True to lock it against accidental edits.
+    - folder_name: Move the pack into a Compendium sidebar folder (creates the folder if needed).
+    - clear_folder: If True, removes the pack from its current Compendium sidebar folder.
+    - ownership: Role permission map (roles: PLAYER, TRUSTED, ASSISTANT, GAMEMASTER; levels: NONE, LIMITED, OBSERVER, OWNER).
+    """
+    payload: dict[str, Any] = {
+        "pack_id": pack_id,
+        "folder": folder_name,
+        "clear_folder": clear_folder,
+        "ownership": ownership or {},
+    }
+    if locked is not None:
+        payload["locked"] = locked
+    return await execute_in_foundry("update_compendium_pack", payload)
+
+
+@mcp.tool()
+async def update_compendium_entries(
+    pack_id: str,
+    documents_to_add: list[dict[str, Any]] | None = None,
+    world_documents_to_export: list[str] | None = None,
+    documents_to_update: list[dict[str, Any]] | None = None,
+    documents_to_remove: list[str] | None = None,
+    delete_all_matches: bool = False,
+) -> dict[str, Any]:
+    """Batch-create, export, update, or remove documents inside an UNLOCKED Foundry VTT compendium pack.
+    Returns an error if the target pack is locked — unlock it first via update_compendium_pack(pack_id, locked=False).
+    - documents_to_add: New document dicts matching the pack's documentType (e.g. Item {'name': 'Sunblade', 'type': 'weapon', 'system': {...}, 'folder': 'Swords'}, Actor {'name': 'Bandit Lord', 'type': 'npc', 'system': {...}, 'items': [...]}, JournalEntry {'name': 'Lore', 'page_title': 'Overview', 'content': '<p>...</p>'}, RollTable {'name': 'Loot', 'entries': ['10 gp', 'Gem']}).
+    - world_documents_to_export: Names or IDs of existing world documents (from the matching Actors/Items/Journals/Tables sidebar) to copy into the pack.
+    - documents_to_update: Patch dicts targeting pack entries via 'query' (document ID or name), supporting 'new_name', 'img', 'folder', nested 'system', dot-path 'updates', and JournalEntry 'page_title'/'content'.
+    - documents_to_remove: Document names or IDs to delete from the pack.
+    - delete_all_matches: If True, deletes every matching entry per name in documents_to_remove instead of just the first match.
+    """
+    return await execute_in_foundry(
+        "update_compendium_entries",
+        {
+            "pack_id": pack_id,
+            "documents_to_add": documents_to_add or [],
+            "world_documents_to_export": world_documents_to_export or [],
+            "documents_to_update": documents_to_update or [],
+            "documents_to_remove": documents_to_remove or [],
+            "delete_all_matches": delete_all_matches,
+        },
+        timeout=35.0,
+    )
+
+
+@mcp.tool()
+async def delete_compendium_pack(
+    pack_id: str,
+) -> dict[str, Any]:
+    """Permanently delete a world-level Foundry VTT compendium pack and all documents inside it.
+    Only world packs can be deleted, and the pack must be unlocked first via update_compendium_pack(pack_id, locked=False).
+    """
+    return await execute_in_foundry(
+        "delete_compendium_pack",
+        {"pack_id": pack_id},
+        timeout=30.0,
+    )
+
+
+@mcp.tool()
 async def search_compendium(
     query: str,
     document_type: str = "",
+    pack_id: str = "",
     limit: int = 15,
 ) -> dict[str, Any]:
-    """Search installed Foundry VTT compendiums (monsters, spells, items, features) by name and optional document_type ('Actor' or 'Item')."""
+    """Search installed Foundry VTT compendiums (monsters, spells, items, features, journals, tables) by name, optional document_type ('Actor', 'Item', etc.), and optional pack_id to scope to a single pack."""
     return await execute_in_foundry(
         "search_compendium",
-        {"query": query, "doc_type": document_type, "limit": limit},
+        {
+            "query": query,
+            "doc_type": document_type,
+            "pack_id": pack_id,
+            "limit": limit,
+        },
     )
 
 

@@ -1,5 +1,5 @@
-import { findActor, uploadPortraitBase64 } from './helpers.js';
-import { registerTool } from './registry.js';
+import { findActor, uploadPortraitBase64 } from '../helpers.js';
+import { registerTool } from '../registry.js';
 
 async function setActorPortrait(game, payload = {}) {
   const actor = findActor(game, payload.query);

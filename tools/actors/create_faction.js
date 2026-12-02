@@ -1,5 +1,5 @@
-import { findActor } from './helpers.js';
-import { registerTool } from './registry.js';
+import { findActor } from '../helpers.js';
+import { registerTool } from '../registry.js';
 
 async function createFaction(game, payload = {}) {
   const {

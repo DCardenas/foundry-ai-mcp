@@ -1,4 +1,4 @@
-import { registerTool } from './registry.js';
+import { registerTool } from '../registry.js';
 
 async function rollDice(game, payload = {}) {
   const roll = await new Roll(payload.formula).evaluate();

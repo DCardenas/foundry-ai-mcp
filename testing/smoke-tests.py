@@ -243,6 +243,7 @@ def main() -> int:
         ("get_combat_tracker", {}),
         ("list_actors", {"actor_type": ""}),
         ("get_actor_details", {"actor_name_or_id": "Vinny"}),
+        ("list_compendiums", {"document_type": "", "package_type": ""}),
         ("search_compendium", {"query": "Goblin", "document_type": "Actor", "limit": 5}),
         ("list_journals", {}),
         ("read_journal", {"journal_name_or_id": ""}),
@@ -267,6 +268,11 @@ def main() -> int:
             ("set_scene_atmosphere", {"darkness": None, "playlist_name": "", "stop_all_playlists": False}),
             ("create_and_roll_table", {"name": "MCP Smoke Table", "entries": ["Entry A", "Entry B"], "formula": "", "roll_now": False, "description": "Smoke test"}),
             ("create_faction", {"name": "MCP Smoke Faction", "ranks_json": "[]", "kind": "faction", "description": "Smoke test", "identifier": "", "color": "#c7a600", "progress_max": 50, "cap": 0, "member_ids_csv": "", "folder_name": ""}),
+            ("create_compendium_pack", {"label": "MCP Smoke Pack", "document_type": "Item", "name": "mcp-smoke-pack", "folder_name": "", "locked": False, "ownership": {"PLAYER": "OBSERVER"}}),
+            ("update_compendium_entries", {"pack_id": "world.mcp-smoke-pack", "documents_to_add": [{"name": "Smoke Pack Blade", "type": "weapon", "system": {"damage": "1d8+1"}}], "world_documents_to_export": ["Smoke Test Dagger"], "documents_to_update": [], "documents_to_remove": [], "delete_all_matches": False}),
+            ("update_compendium_entries", {"pack_id": "world.mcp-smoke-pack", "documents_to_add": [], "world_documents_to_export": [], "documents_to_update": [{"query": "Smoke Pack Blade", "new_name": "Smoke Pack Blade +1"}], "documents_to_remove": ["Smoke Test Dagger"], "delete_all_matches": False}),
+            ("update_compendium_pack", {"pack_id": "world.mcp-smoke-pack", "locked": False, "folder_name": "", "clear_folder": False, "ownership": {"PLAYER": "NONE"}}),
+            ("delete_compendium_pack", {"pack_id": "world.mcp-smoke-pack"}),
         ]
         for tool_name, tool_args in mutation_calls:
             step_call(f"tool:{tool_name}", "tools/call", {"name": tool_name, "arguments": tool_args})

@@ -2,8 +2,8 @@ import {
   ensureItemActivities,
   findActor,
   prepareItemDocumentData,
-} from './helpers.js';
-import { registerTool } from './registry.js';
+} from '../helpers.js';
+import { registerTool } from '../registry.js';
 
 function findActorItem(actor, rawQuery, excludedIds = new Set()) {
   const q = String(rawQuery ?? '').trim();

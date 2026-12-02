@@ -1,4 +1,4 @@
-import { registerTool } from './registry.js';
+import { registerTool } from '../registry.js';
 
 function readJournal(game, payload = {}) {
   const q = (payload.query || '').toLowerCase();

@@ -1,5 +1,5 @@
-import { findActor } from './helpers.js';
-import { registerTool } from './registry.js';
+import { findActor } from '../helpers.js';
+import { registerTool } from '../registry.js';
 
 async function updateActor(game, payload = {}) {
   const actor = findActor(game, payload.query);

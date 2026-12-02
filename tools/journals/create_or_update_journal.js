@@ -1,5 +1,5 @@
-import { getOrCreateFolder } from './helpers.js';
-import { registerTool } from './registry.js';
+import { getOrCreateFolder } from '../helpers.js';
+import { registerTool } from '../registry.js';
 
 async function createOrUpdateJournal(game, payload = {}) {
   const jName = payload.journal_name;

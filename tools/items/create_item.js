@@ -3,8 +3,8 @@ import {
   findActor,
   getOrCreateFolder,
   prepareItemDocumentData,
-} from './helpers.js';
-import { registerTool } from './registry.js';
+} from '../helpers.js';
+import { registerTool } from '../registry.js';
 
 async function createItem(game, payload = {}) {
   const rawSpec = {

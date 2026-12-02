@@ -1,4 +1,4 @@
-import { registerTool } from './registry.js';
+import { registerTool } from '../registry.js';
 
 function getCombatTracker(game) {
   const combat = game.combat;
