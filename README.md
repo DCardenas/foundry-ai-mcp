@@ -32,7 +32,7 @@ Configure via environment variables or a local `.env` file (do not commit `.env`
 
 - **Scene & Combat:** `get_active_scene`, `get_combat_tracker`, `manage_combat`, `spawn_tokens`, `set_scene_atmosphere`
 - **Actors & Items:** `list_actors`, `get_actor_details`, `create_actor`, `update_actor`, `update_actor_items`, `set_actor_portrait`, `update_token_hp`, `create_item`, `create_faction`
-- **Compendiums & Journals:** `list_compendiums`, `create_compendium_pack`, `update_compendium_pack`, `update_compendium_entries`, `delete_compendium_pack`, `search_compendium`, `import_from_compendium`, `list_journals`, `read_journal`, `create_or_update_journal`
+- **Compendiums & Journals:** `list_compendiums`, `create_compendium_pack`, `update_compendium_pack`, `update_compendium_entries`, `upsert_faction_compendium`, `delete_compendium_pack`, `search_compendium`, `import_from_compendium`, `list_journals`, `read_journal`, `create_or_update_journal`
 - **Rolls, Tables & Chat:** `roll_dice`, `create_and_roll_table`, `send_chat_message`
 
 ## Operations & Troubleshooting

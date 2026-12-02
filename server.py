@@ -704,6 +704,102 @@ async def create_faction(
     )
 
 
+@mcp.tool()
+async def upsert_faction_compendium(
+    pack_id: str,
+    name: str,
+    pack_label: str = "",
+    identifier: str = "",
+    kind: str = "faction",
+    summary: str = "",
+    description: str = "",
+    img: str = "systems/dnd5e/icons/svg/actors/faction.svg",
+    folder_name: str = "",
+    color: str = "#c7a600",
+    progressMax: int = 50,
+    cap: int | None = None,
+    ranks: list[dict[str, Any]] | None = None,
+    ranks_json: str = "",
+    memberIds: list[str] | None = None,
+    member_ids_csv: str = "",
+) -> dict[str, Any]:
+    """Create or update a D&D 5e `faction` Actor directly inside a Foundry VTT Actor compendium pack with paired `system.ranks` and `flags["faction-standing"]` metadata.
+    If `pack_id` does not exist yet, creates a world-level `Actor` compendium pack using `pack_label` (and unlocks the pack if locked).
+    Updates an existing faction entry in-place when one with a matching `identifier` or `name` already exists in the pack.
+
+    Args:
+        pack_id: Target compendium collection ID or slug (e.g. 'world.minervas-wake-factions').
+        name: Faction display name (e.g. "The Silver Tide").
+        pack_label: Display title used if creating the world Actor compendium pack (e.g. "Minerva's Wake — Factions").
+        identifier: Machine slug stored at `system.identifier` (defaults to slugified `name`).
+        kind: Faction subtype stored at `system.type.value` (default 'faction').
+        summary: Short overview stored at `system.description.summary`.
+        description: Full HTML lore/body stored at `system.description.full`.
+        img: Foundry asset path for the faction icon/portrait (default 'systems/dnd5e/icons/svg/actors/faction.svg').
+        folder_name: Optional folder name inside the target compendium pack (created automatically if missing).
+        color: Hex color string for `flags["faction-standing"].color` (default '#c7a600').
+        progressMax: Maximum standing progress bar value for `flags["faction-standing"].progressMax` (default 50).
+        cap: Optional numeric standing cap for `flags["faction-standing"].cap` (None for uncapped).
+        ranks: List of rank dicts shaped `{'name': str, 'minScore': int, 'renown': int, 'description': str, 'icon': str}`. Threshold resolves via `minScore ?? renown ?? 1` and preserves `0` and negative integers (e.g. -2, -5, -7).
+        ranks_json: Optional JSON-encoded string alternative for `ranks` (array or object of rank definitions).
+        memberIds: Optional list of world Actor IDs, names, or UUIDs resolved into `system.members` as `[{'uuid': actor.uuid}]`.
+        member_ids_csv: Optional comma-separated string alternative for `memberIds`.
+    """
+    resolved_ranks: Any = ranks
+    if resolved_ranks is None and ranks_json.strip():
+        try:
+            resolved_ranks = json.loads(ranks_json)
+        except json.JSONDecodeError as exc:
+            return {"error": f"Invalid ranks_json: {exc}"}
+    elif isinstance(resolved_ranks, str):
+        if resolved_ranks.strip():
+            try:
+                resolved_ranks = json.loads(resolved_ranks)
+            except json.JSONDecodeError as exc:
+                return {"error": f"Invalid ranks JSON string: {exc}"}
+        else:
+            resolved_ranks = []
+
+    resolved_members: list[str] = []
+    if isinstance(memberIds, list):
+        for item in memberIds:
+            val = str(item).strip()
+            if val and val not in resolved_members:
+                resolved_members.append(val)
+    elif isinstance(memberIds, str) and memberIds.strip():
+        for part in memberIds.split(","):
+            val = part.strip()
+            if val and val not in resolved_members:
+                resolved_members.append(val)
+
+    if member_ids_csv.strip():
+        for part in member_ids_csv.split(","):
+            val = part.strip()
+            if val and val not in resolved_members:
+                resolved_members.append(val)
+
+    return await execute_in_foundry(
+        "upsert_faction_compendium",
+        {
+            "pack_id": pack_id,
+            "pack_label": pack_label,
+            "name": name,
+            "identifier": identifier,
+            "kind": kind,
+            "summary": summary,
+            "description": description,
+            "img": img,
+            "folder_name": folder_name,
+            "color": color,
+            "progressMax": progressMax,
+            "cap": cap,
+            "ranks": resolved_ranks if resolved_ranks is not None else [],
+            "memberIds": resolved_members,
+        },
+        timeout=35.0,
+    )
+
+
 # --- OAuth 2.0 Discovery, Authorization & Token Endpoints ---
 @mcp.custom_route("/.well-known/oauth-authorization-server", methods=["GET"])
 @mcp.custom_route("/.well-known/oauth-authorization-server/mcp", methods=["GET"])

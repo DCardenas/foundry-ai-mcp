@@ -273,6 +273,8 @@ def main() -> int:
             ("update_compendium_entries", {"pack_id": "world.mcp-smoke-pack", "documents_to_add": [], "world_documents_to_export": [], "documents_to_update": [{"query": "Smoke Pack Blade", "new_name": "Smoke Pack Blade +1"}], "documents_to_remove": ["Smoke Test Dagger"], "delete_all_matches": False}),
             ("update_compendium_pack", {"pack_id": "world.mcp-smoke-pack", "locked": False, "folder_name": "", "clear_folder": False, "ownership": {"PLAYER": "NONE"}}),
             ("delete_compendium_pack", {"pack_id": "world.mcp-smoke-pack"}),
+            ("upsert_faction_compendium", {"pack_id": "world.mcp-smoke-factions", "pack_label": "MCP Smoke Factions", "name": "Smoke Test Syndicate", "summary": "Smoke test summary", "description": "<p>Smoke test faction</p>", "ranks": [{"name": "Outcast", "minScore": -5, "description": "Hostile"}, {"name": "Neutral", "minScore": 0, "description": "Unaligned"}, {"name": "Trusted", "renown": 10, "description": "Ally"}]}),
+            ("delete_compendium_pack", {"pack_id": "world.mcp-smoke-factions"}),
         ]
         for tool_name, tool_args in mutation_calls:
             step_call(f"tool:{tool_name}", "tools/call", {"name": tool_name, "arguments": tool_args})
