@@ -200,19 +200,43 @@ async function updateScene(game, payload = {}) {
     await scene.resetFog();
   }
 
+  let stoppedAllPlaylists = false;
+  if (payload.stop_all_playlists) {
+    for (const pl of game.playlists) {
+      if (pl.playing) await pl.stopAll();
+    }
+    stoppedAllPlaylists = true;
+  }
+
+  let playingPlaylist = null;
+  if (payload.play_playlist) {
+    const playQ = String(payload.play_playlist).trim();
+    const playQLower = playQ.toLowerCase();
+    const plToPlay =
+      game.playlists.get(playQ) ||
+      game.playlists.find((p) => p.name?.toLowerCase() === playQLower) ||
+      game.playlists.find((p) => p.name?.toLowerCase().includes(playQLower));
+    if (!plToPlay) return { error: `Playlist not found: ${playQ}` };
+    await plToPlay.playAll();
+    playingPlaylist = plToPlay.name;
+  }
+
   if (payload.activate) {
     await scene.activate();
   } else if (payload.view) {
     await scene.view();
   }
 
-  return {
+  const out = {
     updated: true,
     resetFog: Boolean(payload.reset_fog),
     activated: Boolean(payload.activate),
     viewed: Boolean(payload.view),
     ...serializeSceneSummary(scene),
   };
+  if (stoppedAllPlaylists) out.stoppedAllPlaylists = true;
+  if (playingPlaylist) out.playingPlaylist = playingPlaylist;
+  return out;
 }
 
 registerTool('update_scene', updateScene);

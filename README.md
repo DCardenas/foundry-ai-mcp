@@ -28,12 +28,13 @@ Configure via environment variables or a local `.env` file (do not commit `.env`
 - **Token Storage:** Runtime token files (`oauth_tokens.json`, `oauth_refresh_tokens.json`) are stored locally on disk and should be gitignored.
 - **ASGI Middleware (`McpAsgiMiddleware`):** Validates `Authorization: Bearer <token>` on `/mcp` when auth is enabled, returns `405` on `GET /mcp`, and normalizes `Accept` headers to `application/json, text/event-stream` for stateless Streamable HTTP (`stateless_http=True`, `json_response=True`).
 
-## Exposed MCP Tools
+## Exposed MCP Tools & Resources
 
-- **Scene & Combat:** `list_scenes`, `get_active_scene`, `get_scene_details`, `capture_scene_snapshot`, `create_scene`, `update_scene`, `update_scene_elements`, `delete_scene`, `set_scene_atmosphere`, `spawn_tokens`, `get_combat_tracker`, `manage_combat`
-- **Actors & Items:** `list_actors`, `get_actor_details`, `create_actor`, `update_actor`, `update_actor_items`, `set_actor_portrait`, `update_token_hp`, `create_item`, `create_faction`
-- **Compendiums & Journals:** `list_compendiums`, `create_compendium_pack`, `update_compendium_pack`, `update_compendium_entries`, `upsert_faction_compendium`, `delete_compendium_pack`, `search_compendium`, `import_from_compendium`, `list_journals`, `read_journal`, `create_or_update_journal`
+- **Scene & Combat:** `list_scenes`, `get_scene`, `capture_scene_snapshot`, `create_scene`, `update_scene`, `update_scene_elements`, `delete_scene`, `spawn_tokens`, `get_combat_tracker`, `manage_combat`
+- **Actors & Items:** `list_actors`, `get_actor_details`, `create_actor`, `update_actor`, `update_actor_items`, `set_actor_portrait`, `update_token_hp`, `create_item`, `upsert_faction`
+- **Compendiums & Journals:** `list_compendiums`, `manage_compendium_pack`, `update_compendium_entries`, `search_compendium`, `import_from_compendium`, `list_journals`, `read_journal`, `create_or_update_journal`
 - **Rolls, Tables & Chat:** `roll_dice`, `create_and_roll_table`, `send_chat_message`
+- **Reference Resources (`@mcp.resource`):** `foundry://reference/dnd5e-schemas`, `foundry://reference/scene-elements`
 
 ## Operations & Troubleshooting
 

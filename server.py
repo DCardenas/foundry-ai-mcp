@@ -8,7 +8,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode, urlparse
 
 import aiohttp
@@ -237,36 +237,107 @@ async def lifespan(app: Any):
         await runner.cleanup()
 
 
-# --- MCP Server & Foundry VTT Tools ---
+# --- MCP Server, Reference Resources & Foundry VTT Tools ---
 mcp = MCPServer(
     "foundry-vtt",
-    instructions="Control and inspect the active Foundry VTT world, actors, combat tracker, journals, and roll tables.",
+    instructions=(
+        "Control and inspect the active Foundry VTT world (D&D 5e). "
+        "Read foundry://reference/dnd5e-schemas or foundry://reference/scene-elements when constructing complex statblocks, factions, or scene elements."
+    ),
     lifespan=lifespan,
 )
 
 
-@mcp.tool()
-async def get_active_scene() -> dict[str, Any]:
-    """Get the currently active Foundry VTT scene name, dimensions, and tokens on the canvas."""
-    return await execute_in_foundry("get_active_scene", {})
+def to_tool_result(data: Any) -> CallToolResult:
+    """Serialize plain dict responses as compact JSON TextContent without outputSchema bloat."""
+    return CallToolResult(
+        content=[TextContent(type="text", text=json.dumps(data, separators=(",", ":")))]
+    )
+
+
+@mcp.resource("foundry://reference/dnd5e-schemas")
+def reference_dnd5e_schemas() -> str:
+    """D&D 5e dot-paths, item specs, compendium ownership, and faction-standing schema reference."""
+    return (
+        "# Foundry VTT D&D 5e Schema Reference\n\n"
+        "## Common Actor Dot-Paths (`update_actor`)\n"
+        "- Core: `name`, `system.abilities.<str|dex|con|int|wis|cha>.value`\n"
+        "- Combat: `system.attributes.hp.value`, `system.attributes.hp.max`, `system.attributes.hp.temp`, `system.attributes.ac.flat`, `system.attributes.movement.walk`\n"
+        "- Details: `system.currency.<pp|gp|ep|sp|cp>`, `system.details.xp.value`, `system.details.cr`, `system.details.biography.value`\n\n"
+        "## Item Specs (`create_item`, `update_actor_items`, `update_compendium_entries`)\n"
+        "- Add spec: `{'name': 'Longsword', 'type': 'weapon'|'equipment'|'consumable'|'feat'|'spell'|'loot', 'system': {'damage': '1d8+2', 'properties': 'versatile,magical'}}`\n"
+        "- Patch spec (`items_to_update`): `{'query': 'ID or Name', 'quantity': 2, 'quantity_delta': -1, 'equipped': True, 'attuned': True, 'prepared': True, 'new_name': '...', 'remove_if_zero': True, 'system': {...}}`\n\n"
+        "## Faction Schema (`upsert_faction`)\n"
+        "- `ranks`: `[{'name': str, 'minScore': int, 'description': str, 'icon': str}]` (supports 0 and negative thresholds; `renown` alias also accepted).\n"
+        "- `options`: `{'pack_label': str, 'identifier': str, 'kind': 'faction', 'summary': str, 'description': '<p>...</p>', 'img': str, 'folder_name': str, 'color': '#c7a600', 'progress_max': 50, 'cap': int|None}`.\n\n"
+        "## Compendium Ownership (`manage_compendium_pack`)\n"
+        "- Roles: `PLAYER`, `TRUSTED`, `ASSISTANT`, `GAMEMASTER` (or `DEFAULT`/`ALL`).\n"
+        "- Levels: `NONE`, `LIMITED`, `OBSERVER`, `OWNER`, `INHERIT`.\n"
+    )
+
+
+@mcp.resource("foundry://reference/scene-elements")
+def reference_scene_elements() -> str:
+    """Scene grid types, wall presets, ambient lights, notes, drawings, tiles, and token patch fields."""
+    return (
+        "# Foundry VTT Scene & Canvas Element Reference\n\n"
+        "## Grid & Lighting (`create_scene`, `update_scene`)\n"
+        "- `grid`: `{'type': 'square'|'gridless'|'hex_odd_r'|'hex_even_r'|'hex_odd_q'|'hex_even_q', 'size': 100, 'distance': 5, 'units': 'ft', 'color': '#000000', 'alpha': 0.2, 'thickness': 1, 'offset_x': 0, 'offset_y': 0}`\n"
+        "- `lighting`: `{'darkness': 0.0..1.0, 'token_vision': True, 'fog_exploration': True, 'global_light': False, 'reset_fog': False}`\n\n"
+        "## Canvas Elements (`create_scene.elements`, `update_scene_elements`)\n"
+        "- `walls`: `{'c': [x1, y1, x2, y2], 'preset': 'wall'|'door'|'open_door'|'locked_door'|'secret_door'|'window'|'terrain'|'invisible'|'ethereal'|'one_way_left'|'one_way_right', 'door_state': 'closed'|'open'|'locked'}` (include `'id'` on update).\n"
+        "- `lights`: `{'x': int, 'y': int, 'bright': 20, 'dim': 40, 'color': '#ff9933', 'alpha': 0.5, 'angle': 360, 'rotation': 0, 'walls': True, 'vision': False, 'hidden': False, 'negative': False, 'animation_type': 'torch'|'pulse'|'fog'|'sunburst'|'ghost'|'fairy', 'animation_speed': 5, 'animation_intensity': 5}` (include `'id'` on update).\n"
+        "- `notes`: `{'x': int, 'y': int, 'journal': 'Name or ID', 'page': 'Title or ID', 'label': str, 'icon': 'icons/svg/book.svg', 'icon_size': 40, 'text_color': '#ffffff', 'global': False}` (include `'id'` or `'query'` on update).\n"
+        "- `drawings`: `{'x': int, 'y': int, 'width': 200, 'height': 80, 'shape_type': 'rectangle'|'ellipse'|'polygon', 'points': [...], 'text': str, 'font_size': 32, 'text_color': '#ffffff', 'stroke_color': '#ffffff', 'fill_color': '#000000', 'fill_alpha': 0.25, 'hidden': False}`.\n"
+        "- `tiles`: `{'src': 'path/to/tile.webp', 'x': int, 'y': int, 'width': 200, 'height': 200, 'elevation': 0, 'overhead': False, 'rotation': 0, 'alpha': 1.0, 'hidden': False}`.\n"
+        "- `tokens` (update): `{'query': 'Name or ID', 'x': int, 'y': int, 'elevation': 0, 'rotation': 0, 'width': 1, 'height': 1, 'hidden': False, 'disposition': -1|0|1, 'new_name': str}`.\n"
+    )
 
 
 @mcp.tool()
-async def get_combat_tracker() -> dict[str, Any]:
-    """Get the active combat encounter in Foundry VTT, including round, turn, and initiative order."""
-    return await execute_in_foundry("get_combat_tracker", {})
+async def get_combat_tracker() -> CallToolResult:
+    """Get the active combat encounter (round, turn, initiative order, and combatant HP)."""
+    return to_tool_result(await execute_in_foundry("get_combat_tracker", {}))
 
 
 @mcp.tool()
-async def list_actors(actor_type: str = "") -> dict[str, Any]:
-    """List actors in the Foundry VTT world (optionally filtered by type such as 'character' or 'npc')."""
-    return await execute_in_foundry("list_actors", {"type": actor_type})
+async def manage_combat(
+    action: Literal[
+        "create_encounter",
+        "add_combatants",
+        "roll_npc",
+        "start_combat",
+        "next_turn",
+        "end_combat",
+    ],
+    combatant_queries: list[str] | None = None,
+    roll_npc_initiative: bool = True,
+) -> CallToolResult:
+    """Create, advance, or end a combat encounter on the active scene (`combatant_queries` filters token names/IDs; empty adds all scene tokens on `create_encounter`)."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "manage_combat",
+            {
+                "combat_action": action,
+                "queries": combatant_queries or [],
+                "roll_npc": roll_npc_initiative,
+            },
+        )
+    )
 
 
 @mcp.tool()
-async def get_actor_details(actor_name_or_id: str) -> dict[str, Any]:
-    """Get detailed stats, HP, AC, attributes, and items for a specific Foundry VTT actor."""
-    return await execute_in_foundry("get_actor_details", {"query": actor_name_or_id})
+async def list_actors(actor_type: str = "") -> CallToolResult:
+    """List world actors, optionally filtered by `actor_type` (e.g. 'character', 'npc', 'faction')."""
+    return to_tool_result(await execute_in_foundry("list_actors", {"type": actor_type}))
+
+
+@mcp.tool()
+async def get_actor_details(actor_name_or_id: str) -> CallToolResult:
+    """Get stats, HP, AC, attributes, and embedded items for an actor by name or ID."""
+    return to_tool_result(
+        await execute_in_foundry("get_actor_details", {"query": actor_name_or_id})
+    )
 
 
 @mcp.tool()
@@ -276,18 +347,20 @@ async def create_actor(
     system_data: dict[str, Any] | None = None,
     items: list[dict[str, Any]] | None = None,
     folder_name: str = "",
-) -> dict[str, Any]:
-    """Create a brand-new Monster, NPC, or Character actor in Foundry VTT with optional system stats, embedded items/attacks/features, and folder."""
-    return await execute_in_foundry(
-        "create_actor",
-        {
-            "name": name,
-            "type": actor_type,
-            "system": system_data or {},
-            "items": items or [],
-            "folder": folder_name,
-        },
-        timeout=30.0,
+) -> CallToolResult:
+    """Create a world actor (`npc` or `character`) with optional D&D 5e `system_data`, embedded `items`, and sidebar `folder_name`."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "create_actor",
+            {
+                "name": name,
+                "type": actor_type,
+                "system": system_data or {},
+                "items": items or [],
+                "folder": folder_name,
+            },
+            timeout=30.0,
+        )
     )
 
 
@@ -295,16 +368,13 @@ async def create_actor(
 async def update_actor(
     actor_name_or_id: str,
     updates: dict[str, Any],
-) -> dict[str, Any]:
-    """Update a Foundry VTT actor's sheet fields and stats (use update_actor_items for inventory/spells/features, and set_actor_portrait for art).
-    Common D&D 5e dot-paths in updates: 'name', 'system.abilities.str.value', 'system.attributes.hp.max', 'system.attributes.hp.temp', 'system.attributes.ac.flat', 'system.attributes.movement.walk', 'system.currency.gp', 'system.details.xp.value', 'system.details.biography.value'.
-    """
-    return await execute_in_foundry(
-        "update_actor",
-        {
-            "query": actor_name_or_id,
-            "updates": updates,
-        },
+) -> CallToolResult:
+    """Patch actor fields via dot-paths (e.g. `'system.attributes.hp.max'`, `'system.abilities.str.value'`). Use `update_actor_items` for inventory and `set_actor_portrait` for art."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "update_actor",
+            {"query": actor_name_or_id, "updates": updates},
+        )
     )
 
 
@@ -314,11 +384,11 @@ async def set_actor_portrait(
     image_url: str,
     image_filename: str = "",
     update_token_image: bool = True,
-) -> dict[str, Any]:
-    """Set a Foundry VTT actor's portrait (and optionally prototype + active scene token art) from an HTTP(S) image URL or an internal Foundry asset path."""
+) -> CallToolResult:
+    """Set an actor's portrait (and prototype/active token art when `update_token_image=True`) from an HTTP(S) URL or Foundry asset path."""
     image_source = image_url.strip()
     if not image_source:
-        return {"error": "image_url cannot be empty."}
+        return to_tool_result({"error": "image_url cannot be empty."})
 
     resolved_b64 = ""
     resolved_path = ""
@@ -331,20 +401,33 @@ async def set_actor_portrait(
                 slug = "".join(c if c.isalnum() else "-" for c in actor_name_or_id.lower()).strip("-")
                 resolved_filename = f"{slug or 'actor'}-{int(time.time())}.{ext}"
         except Exception as exc:
-            return {"error": f"Failed to fetch image_url: {exc}"}
+            return to_tool_result({"error": f"Failed to fetch image_url: {exc}"})
     else:
         resolved_path = image_source
 
-    return await execute_in_foundry(
-        "set_actor_portrait",
-        {
-            "query": actor_name_or_id,
-            "image_base64": resolved_b64,
-            "image_path": resolved_path,
-            "image_filename": resolved_filename,
-            "update_token_image": update_token_image,
-        },
-        timeout=35.0,
+    return to_tool_result(
+        await execute_in_foundry(
+            "set_actor_portrait",
+            {
+                "query": actor_name_or_id,
+                "image_base64": resolved_b64,
+                "image_path": resolved_path,
+                "image_filename": resolved_filename,
+                "update_token_image": update_token_image,
+            },
+            timeout=35.0,
+        )
+    )
+
+
+@mcp.tool()
+async def update_token_hp(token_name_or_id: str, new_hp: int) -> CallToolResult:
+    """Set current hit points (`system.attributes.hp.value`) on a placed scene token or world actor."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "update_token_hp",
+            {"query": token_name_or_id, "hp": new_hp},
+        )
     )
 
 
@@ -356,25 +439,21 @@ async def update_actor_items(
     items_to_remove: list[str] | None = None,
     delete_all_matches: bool = False,
     auto_remove_empty: bool = False,
-) -> dict[str, Any]:
-    """Batch-manage items, weapons, spells, consumables, and features on a Foundry VTT actor in one call.
-    - items_to_add: list of new item dicts (e.g. {'name': 'Longsword', 'type': 'weapon', 'system': {...}}).
-    - items_to_update: list of patch dicts targeting existing items via 'query' (item ID or name), supporting 'quantity', 'quantity_delta' (e.g. -1), 'equipped' (bool), 'attuned' (bool), 'prepared' (bool), 'new_name', 'remove_if_zero' (bool), and nested 'system' dicts.
-    - items_to_remove: list of item names or IDs to delete off the actor.
-    - delete_all_matches: if True, removes every matching item per entry in items_to_remove instead of just one.
-    - auto_remove_empty: if True, automatically deletes updated items whose quantity drops to 0 or below.
-    """
-    return await execute_in_foundry(
-        "update_actor_items",
-        {
-            "actor_query": actor_name_or_id,
-            "items_to_add": items_to_add or [],
-            "items_to_update": items_to_update or [],
-            "items_to_remove": items_to_remove or [],
-            "delete_all_matches": delete_all_matches,
-            "auto_remove_empty": auto_remove_empty,
-        },
-        timeout=30.0,
+) -> CallToolResult:
+    """Batch-add, patch (`query`, `quantity`, `quantity_delta`, `equipped`, `attuned`, `prepared`, `system`), or remove embedded items/spells/features on an actor."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "update_actor_items",
+            {
+                "actor_query": actor_name_or_id,
+                "items_to_add": items_to_add or [],
+                "items_to_update": items_to_update or [],
+                "items_to_remove": items_to_remove or [],
+                "delete_all_matches": delete_all_matches,
+                "auto_remove_empty": auto_remove_empty,
+            },
+            timeout=30.0,
+        )
     )
 
 
@@ -385,118 +464,116 @@ async def create_item(
     system_data: dict[str, Any] | None = None,
     target_actor_name_or_id: str = "",
     folder_name: str = "",
-) -> dict[str, Any]:
-    """Create a D&D 5e spell, weapon, magic item, consumable, or feat in the Foundry Items sidebar, or embed it directly onto a specific actor if target_actor_name_or_id is provided."""
-    return await execute_in_foundry(
-        "create_item",
-        {
-            "name": name,
-            "type": item_type,
-            "system": system_data or {},
-            "actor_query": target_actor_name_or_id,
-            "folder": folder_name,
-        },
+) -> CallToolResult:
+    """Create a D&D 5e item (`weapon`, `equipment`, `consumable`, `spell`, `feat`, `loot`) in the Items sidebar, or on an actor when `target_actor_name_or_id` is set."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "create_item",
+            {
+                "name": name,
+                "type": item_type,
+                "system": system_data or {},
+                "actor_query": target_actor_name_or_id,
+                "folder": folder_name,
+            },
+        )
     )
 
 
 @mcp.tool()
-async def spawn_tokens(
-    spawns: list[dict[str, Any]],
-    scene_name_or_id: str = "",
-) -> dict[str, Any]:
-    """Spawn one or more actor tokens onto a Foundry VTT scene (defaults to the active scene if scene_name_or_id is empty). Each item in spawns takes {'actor': 'Name or ID', 'count': 1, 'x': 1000, 'y': 1000, 'hidden': False, 'name': 'Optional Custom Label'}."""
-    return await execute_in_foundry(
-        "spawn_tokens",
-        {"spawns": spawns, "scene_query": scene_name_or_id},
-    )
+async def upsert_faction(
+    name: str,
+    pack_id: str = "",
+    ranks: list[dict[str, Any]] | None = None,
+    member_ids: list[str] | None = None,
+    options: dict[str, Any] | None = None,
+) -> CallToolResult:
+    """Create or update a D&D 5e `faction` Actor in the world (`pack_id=''`) or an Actor compendium (`pack_id='world.factions'`).
+    - `ranks`: `[{'name': str, 'minScore': int, 'description': str, 'icon': str}]` (supports negative/0 scores).
+    - `options`: Optional `pack_label`, `identifier`, `kind`, `summary`, `description`, `img`, `folder_name`, `color`, `progress_max`, `cap`.
+    """
+    opts = options or {}
+    resolved_ranks: Any = ranks if ranks is not None else opts.get("ranks")
+    if isinstance(resolved_ranks, str):
+        if resolved_ranks.strip():
+            try:
+                resolved_ranks = json.loads(resolved_ranks)
+            except json.JSONDecodeError as exc:
+                return to_tool_result({"error": f"Invalid ranks JSON: {exc}"})
+        else:
+            resolved_ranks = []
 
+    raw_members = member_ids if member_ids is not None else opts.get("member_ids")
+    resolved_members: list[str] = []
+    if isinstance(raw_members, list):
+        resolved_members = [str(m).strip() for m in raw_members if str(m).strip()]
+    elif isinstance(raw_members, str) and raw_members.strip():
+        resolved_members = [p.strip() for p in raw_members.split(",") if p.strip()]
 
-@mcp.tool()
-async def manage_combat(
-    action: str,
-    combatant_queries: list[str] | None = None,
-    roll_npc_initiative: bool = True,
-) -> dict[str, Any]:
-    """Manage a Foundry VTT combat encounter. Supported actions: 'create_encounter' (creates combat & adds matching scene tokens/actors), 'add_combatants', 'roll_npc', 'start_combat', 'next_turn', 'end_combat'."""
-    return await execute_in_foundry(
-        "manage_combat",
-        {
-            "combat_action": action,
-            "queries": combatant_queries or [],
-            "roll_npc": roll_npc_initiative,
-        },
+    return to_tool_result(
+        await execute_in_foundry(
+            "upsert_faction",
+            {
+                "pack_id": pack_id,
+                "pack_label": opts.get("pack_label", ""),
+                "name": name,
+                "identifier": opts.get("identifier", ""),
+                "kind": opts.get("kind", "faction"),
+                "summary": opts.get("summary", ""),
+                "description": opts.get("description", ""),
+                "img": opts.get("img", "systems/dnd5e/icons/svg/actors/faction.svg"),
+                "folder_name": opts.get("folder_name", ""),
+                "color": opts.get("color", "#c7a600"),
+                "progress_max": opts.get("progress_max", opts.get("progressMax", 50)),
+                "cap": opts.get("cap"),
+                "ranks": resolved_ranks if resolved_ranks is not None else [],
+                "member_ids": resolved_members,
+            },
+            timeout=35.0,
+        )
     )
 
 
 @mcp.tool()
 async def list_compendiums(
     document_type: str = "",
-    package_type: str = "",
-) -> dict[str, Any]:
-    """List installed Foundry VTT compendium packs with metadata (packId, label, documentType, packageType, locked state, folder, ownership, and documentCount).
-    Optionally filter by document_type (e.g. 'Actor', 'Item', 'JournalEntry', 'RollTable') or package_type ('world', 'system', 'module').
-    """
-    return await execute_in_foundry(
-        "list_compendiums",
-        {"doc_type": document_type, "package_type": package_type},
+    package_type: Literal["", "world", "system", "module"] = "",
+) -> CallToolResult:
+    """List installed compendium packs, optionally filtered by `document_type` ('Actor', 'Item', 'JournalEntry', 'RollTable', 'Scene') or `package_type`."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "list_compendiums",
+            {"doc_type": document_type, "package_type": package_type},
+        )
     )
 
 
 @mcp.tool()
-async def create_compendium_pack(
-    label: str,
+async def manage_compendium_pack(
+    action: Literal["create", "update", "delete"],
+    pack_id_or_label: str,
     document_type: str = "Item",
-    name: str = "",
-    folder_name: str = "",
-    locked: bool = False,
-    ownership: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """Create a new world-level compendium pack in Foundry VTT.
-    - label: Display title shown in the Compendium sidebar (note: Foundry sets label at creation time).
-    - document_type: 'Actor', 'Item', 'JournalEntry', 'RollTable', 'Scene', 'Macro', 'Playlist', 'Cards', or 'Adventure'.
-    - name: Optional machine slug (auto-generated from label if omitted, resulting in packId 'world.<slug>').
-    - folder_name: Optional Compendium sidebar folder to place the pack into.
-    - locked: Whether to lock the pack after creation (defaults to False so entries can be added right away).
-    - ownership: Optional role permission map, e.g. {'PLAYER': 'OBSERVER', 'TRUSTED': 'OBSERVER', 'ASSISTANT': 'OWNER'} using levels NONE, LIMITED, OBSERVER, OWNER.
-    """
-    return await execute_in_foundry(
-        "create_compendium_pack",
-        {
-            "label": label,
-            "doc_type": document_type,
-            "name": name,
-            "folder": folder_name,
-            "locked": locked,
-            "ownership": ownership or {},
-        },
-        timeout=30.0,
-    )
-
-
-@mcp.tool()
-async def update_compendium_pack(
-    pack_id: str,
+    slug: str = "",
     locked: bool | None = None,
     folder_name: str = "",
     clear_folder: bool = False,
     ownership: dict[str, str] | None = None,
-) -> dict[str, Any]:
-    """Configure an existing Foundry VTT compendium pack's settings (lock/unlock, sidebar folder, and role ownership).
-    - pack_id: Pack collection ID (e.g. 'world.homebrew-items'), slug, or label.
-    - locked: Set False to unlock a pack for editing/deletion, or True to lock it against accidental edits.
-    - folder_name: Move the pack into a Compendium sidebar folder (creates the folder if needed).
-    - clear_folder: If True, removes the pack from its current Compendium sidebar folder.
-    - ownership: Role permission map (roles: PLAYER, TRUSTED, ASSISTANT, GAMEMASTER; levels: NONE, LIMITED, OBSERVER, OWNER).
-    """
+) -> CallToolResult:
+    """Create, configure (`locked`, `folder_name`, `ownership`), or delete a world compendium pack. Unlock (`locked=False`) before deleting or editing entries."""
     payload: dict[str, Any] = {
-        "pack_id": pack_id,
+        "action": action,
+        "pack_id_or_label": pack_id_or_label,
+        "doc_type": document_type,
+        "slug": slug,
         "folder": folder_name,
         "clear_folder": clear_folder,
         "ownership": ownership or {},
     }
     if locked is not None:
         payload["locked"] = locked
-    return await execute_in_foundry("update_compendium_pack", payload)
+    return to_tool_result(
+        await execute_in_foundry("manage_compendium_pack", payload, timeout=30.0)
+    )
 
 
 @mcp.tool()
@@ -507,40 +584,21 @@ async def update_compendium_entries(
     documents_to_update: list[dict[str, Any]] | None = None,
     documents_to_remove: list[str] | None = None,
     delete_all_matches: bool = False,
-) -> dict[str, Any]:
-    """Batch-create, export, update, or remove documents inside an UNLOCKED Foundry VTT compendium pack.
-    Returns an error if the target pack is locked — unlock it first via update_compendium_pack(pack_id, locked=False).
-    - documents_to_add: New document dicts matching the pack's documentType (e.g. Item {'name': 'Sunblade', 'type': 'weapon', 'system': {...}, 'folder': 'Swords'}, Actor {'name': 'Bandit Lord', 'type': 'npc', 'system': {...}, 'items': [...]}, JournalEntry {'name': 'Lore', 'page_title': 'Overview', 'content': '<p>...</p>'}, RollTable {'name': 'Loot', 'entries': ['10 gp', 'Gem']}).
-    - world_documents_to_export: Names or IDs of existing world documents (from the matching Actors/Items/Journals/Tables sidebar) to copy into the pack.
-    - documents_to_update: Patch dicts targeting pack entries via 'query' (document ID or name), supporting 'new_name', 'img', 'folder', nested 'system', dot-path 'updates', and JournalEntry 'page_title'/'content'.
-    - documents_to_remove: Document names or IDs to delete from the pack.
-    - delete_all_matches: If True, deletes every matching entry per name in documents_to_remove instead of just the first match.
-    """
-    return await execute_in_foundry(
-        "update_compendium_entries",
-        {
-            "pack_id": pack_id,
-            "documents_to_add": documents_to_add or [],
-            "world_documents_to_export": world_documents_to_export or [],
-            "documents_to_update": documents_to_update or [],
-            "documents_to_remove": documents_to_remove or [],
-            "delete_all_matches": delete_all_matches,
-        },
-        timeout=35.0,
-    )
-
-
-@mcp.tool()
-async def delete_compendium_pack(
-    pack_id: str,
-) -> dict[str, Any]:
-    """Permanently delete a world-level Foundry VTT compendium pack and all documents inside it.
-    Only world packs can be deleted, and the pack must be unlocked first via update_compendium_pack(pack_id, locked=False).
-    """
-    return await execute_in_foundry(
-        "delete_compendium_pack",
-        {"pack_id": pack_id},
-        timeout=30.0,
+) -> CallToolResult:
+    """Batch-create, export world docs into, patch (`query`, `new_name`, `system`, `updates`), or remove entries inside an unlocked compendium pack."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "update_compendium_entries",
+            {
+                "pack_id": pack_id,
+                "documents_to_add": documents_to_add or [],
+                "world_documents_to_export": world_documents_to_export or [],
+                "documents_to_update": documents_to_update or [],
+                "documents_to_remove": documents_to_remove or [],
+                "delete_all_matches": delete_all_matches,
+            },
+            timeout=35.0,
+        )
     )
 
 
@@ -550,16 +608,18 @@ async def search_compendium(
     document_type: str = "",
     pack_id: str = "",
     limit: int = 15,
-) -> dict[str, Any]:
-    """Search installed Foundry VTT compendiums (monsters, spells, items, features, journals, tables) by name, optional document_type ('Actor', 'Item', etc.), and optional pack_id to scope to a single pack."""
-    return await execute_in_foundry(
-        "search_compendium",
-        {
-            "query": query,
-            "doc_type": document_type,
-            "pack_id": pack_id,
-            "limit": limit,
-        },
+) -> CallToolResult:
+    """Search compendium entries by name, optional `document_type` ('Actor', 'Item', etc.), and optional `pack_id`."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "search_compendium",
+            {
+                "query": query,
+                "doc_type": document_type,
+                "pack_id": pack_id,
+                "limit": limit,
+            },
+        )
     )
 
 
@@ -568,15 +628,31 @@ async def import_from_compendium(
     pack_id: str,
     document_id: str,
     target_actor_name_or_id: str = "",
-) -> dict[str, Any]:
-    """Import an entry from a Foundry compendium pack into the world sidebar, or directly into an actor's sheet if target_actor_name_or_id is specified."""
-    return await execute_in_foundry(
-        "import_from_compendium",
-        {
-            "pack_id": pack_id,
-            "document_id": document_id,
-            "actor_query": target_actor_name_or_id,
-        },
+) -> CallToolResult:
+    """Import a compendium document into the world sidebar, or onto an actor when `target_actor_name_or_id` is provided."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "import_from_compendium",
+            {
+                "pack_id": pack_id,
+                "document_id": document_id,
+                "actor_query": target_actor_name_or_id,
+            },
+        )
+    )
+
+
+@mcp.tool()
+async def list_journals() -> CallToolResult:
+    """List world journal entries and their page titles."""
+    return to_tool_result(await execute_in_foundry("list_journals", {}))
+
+
+@mcp.tool()
+async def read_journal(journal_name_or_id: str) -> CallToolResult:
+    """Read pages of a journal entry by name or ID."""
+    return to_tool_result(
+        await execute_in_foundry("read_journal", {"query": journal_name_or_id})
     )
 
 
@@ -586,33 +662,18 @@ async def create_or_update_journal(
     page_title: str,
     html_content: str,
     folder_name: str = "",
-) -> dict[str, Any]:
-    """Create a new Journal Entry (or update an existing journal/page) in Foundry VTT with formatted HTML lore, handouts, or session recaps."""
-    return await execute_in_foundry(
-        "create_or_update_journal",
-        {
-            "journal_name": journal_name,
-            "page_title": page_title,
-            "content": html_content,
-            "folder": folder_name,
-        },
-    )
-
-
-@mcp.tool()
-async def set_scene_atmosphere(
-    darkness: float | None = None,
-    playlist_name: str = "",
-    stop_all_playlists: bool = False,
-) -> dict[str, Any]:
-    """Adjust the active scene's darkness level (0.0 = bright day, 1.0 = pitch black) and/or start or stop Foundry VTT audio playlists."""
-    return await execute_in_foundry(
-        "set_scene_atmosphere",
-        {
-            "darkness": darkness,
-            "playlist_name": playlist_name,
-            "stop_all": stop_all_playlists,
-        },
+) -> CallToolResult:
+    """Create or update a journal entry page with formatted HTML content."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "create_or_update_journal",
+            {
+                "journal_name": journal_name,
+                "page_title": page_title,
+                "content": html_content,
+                "folder": folder_name,
+            },
+        )
     )
 
 
@@ -623,185 +684,49 @@ async def create_and_roll_table(
     formula: str = "",
     roll_now: bool = True,
     description: str = "",
-) -> dict[str, Any]:
-    """Create a Rollable Table in Foundry VTT from a list of text outcomes and optionally roll it immediately into chat."""
-    return await execute_in_foundry(
-        "create_and_roll_table",
-        {
-            "name": name,
-            "entries": entries,
-            "formula": formula,
-            "roll_now": roll_now,
-            "description": description,
-        },
+) -> CallToolResult:
+    """Create a RollTable from text `entries` and optionally roll it to chat immediately."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "create_and_roll_table",
+            {
+                "name": name,
+                "entries": entries,
+                "formula": formula,
+                "roll_now": roll_now,
+                "description": description,
+            },
+        )
     )
 
 
 @mcp.tool()
-async def roll_dice(formula: str, flavor: str = "", whisper_gm: bool = False) -> dict[str, Any]:
-    """Roll dice in Foundry VTT chat (e.g., '1d20+5', '4d6kh3') and return the total and breakdown."""
-    return await execute_in_foundry(
-        "roll_dice",
-        {"formula": formula, "flavor": flavor, "whisper_gm": whisper_gm},
+async def roll_dice(
+    formula: str,
+    flavor: str = "",
+    whisper_gm: bool = False,
+) -> CallToolResult:
+    """Roll a dice formula (e.g. '1d20+5', '4d6kh3') in Foundry chat and return total/breakdown."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "roll_dice",
+            {"formula": formula, "flavor": flavor, "whisper_gm": whisper_gm},
+        )
     )
 
 
 @mcp.tool()
-async def send_chat_message(content: str, speaker: str = "Game Master", whisper_gm: bool = False) -> dict[str, Any]:
-    """Post a formatted HTML or plain-text message to Foundry VTT chat."""
-    return await execute_in_foundry(
-        "send_chat_message",
-        {"content": content, "speaker": speaker, "whisper_gm": whisper_gm},
-    )
-
-
-@mcp.tool()
-async def update_token_hp(token_name_or_id: str, new_hp: int) -> dict[str, Any]:
-    """Set the current hit points (system.attributes.hp.value) of a token or actor in Foundry VTT."""
-    return await execute_in_foundry(
-        "update_token_hp",
-        {"query": token_name_or_id, "hp": new_hp},
-    )
-
-
-@mcp.tool()
-async def list_journals() -> dict[str, Any]:
-    """List all journal entries and page titles available in the Foundry VTT world."""
-    return await execute_in_foundry("list_journals", {})
-
-
-@mcp.tool()
-async def read_journal(journal_name_or_id: str) -> dict[str, Any]:
-    """Read the text content of all pages inside a specific Foundry VTT journal entry."""
-    return await execute_in_foundry("read_journal", {"query": journal_name_or_id})
-
-
-@mcp.tool()
-async def create_faction(
-    name: str,
-    ranks_json: str,
-    kind: str = "faction",
-    description: str = "",
-    identifier: str = "",
-    color: str = "#c7a600",
-    progress_max: int = 50,
-    cap: int = 0,
-    member_ids_csv: str = "",
-    folder_name: str = "",
-) -> dict[str, Any]:
-    """Create a D&D 5e Faction actor with Faction Standing ranks, colors, and members."""
-    ranks = json.loads(ranks_json) if ranks_json else []
-    member_ids = [m.strip() for m in member_ids_csv.split(",") if m.strip()] if member_ids_csv else []
-    return await execute_in_foundry(
-        "create_faction",
-        {
-            "name": name,
-            "identifier": identifier,
-            "kind": kind,
-            "description": description,
-            "color": color,
-            "progressMax": progress_max,
-            "cap": cap if cap > 0 else None,
-            "ranks": ranks,
-            "memberIds": member_ids,
-            "folder_name": folder_name,
-        },
-    )
-
-
-@mcp.tool()
-async def upsert_faction_compendium(
-    pack_id: str,
-    name: str,
-    pack_label: str = "",
-    identifier: str = "",
-    kind: str = "faction",
-    summary: str = "",
-    description: str = "",
-    img: str = "systems/dnd5e/icons/svg/actors/faction.svg",
-    folder_name: str = "",
-    color: str = "#c7a600",
-    progressMax: int = 50,
-    cap: int | None = None,
-    ranks: list[dict[str, Any]] | None = None,
-    ranks_json: str = "",
-    memberIds: list[str] | None = None,
-    member_ids_csv: str = "",
-) -> dict[str, Any]:
-    """Create or update a D&D 5e `faction` Actor directly inside a Foundry VTT Actor compendium pack with paired `system.ranks` and `flags["faction-standing"]` metadata.
-    If `pack_id` does not exist yet, creates a world-level `Actor` compendium pack using `pack_label` (and unlocks the pack if locked).
-    Updates an existing faction entry in-place when one with a matching `identifier` or `name` already exists in the pack.
-
-    Args:
-        pack_id: Target compendium collection ID or slug (e.g. 'world.minervas-wake-factions').
-        name: Faction display name (e.g. "The Silver Tide").
-        pack_label: Display title used if creating the world Actor compendium pack (e.g. "Minerva's Wake — Factions").
-        identifier: Machine slug stored at `system.identifier` (defaults to slugified `name`).
-        kind: Faction subtype stored at `system.type.value` (default 'faction').
-        summary: Short overview stored at `system.description.summary`.
-        description: Full HTML lore/body stored at `system.description.full`.
-        img: Foundry asset path for the faction icon/portrait (default 'systems/dnd5e/icons/svg/actors/faction.svg').
-        folder_name: Optional folder name inside the target compendium pack (created automatically if missing).
-        color: Hex color string for `flags["faction-standing"].color` (default '#c7a600').
-        progressMax: Maximum standing progress bar value for `flags["faction-standing"].progressMax` (default 50).
-        cap: Optional numeric standing cap for `flags["faction-standing"].cap` (None for uncapped).
-        ranks: List of rank dicts shaped `{'name': str, 'minScore': int, 'renown': int, 'description': str, 'icon': str}`. Threshold resolves via `minScore ?? renown ?? 1` and preserves `0` and negative integers (e.g. -2, -5, -7).
-        ranks_json: Optional JSON-encoded string alternative for `ranks` (array or object of rank definitions).
-        memberIds: Optional list of world Actor IDs, names, or UUIDs resolved into `system.members` as `[{'uuid': actor.uuid}]`.
-        member_ids_csv: Optional comma-separated string alternative for `memberIds`.
-    """
-    resolved_ranks: Any = ranks
-    if resolved_ranks is None and ranks_json.strip():
-        try:
-            resolved_ranks = json.loads(ranks_json)
-        except json.JSONDecodeError as exc:
-            return {"error": f"Invalid ranks_json: {exc}"}
-    elif isinstance(resolved_ranks, str):
-        if resolved_ranks.strip():
-            try:
-                resolved_ranks = json.loads(resolved_ranks)
-            except json.JSONDecodeError as exc:
-                return {"error": f"Invalid ranks JSON string: {exc}"}
-        else:
-            resolved_ranks = []
-
-    resolved_members: list[str] = []
-    if isinstance(memberIds, list):
-        for item in memberIds:
-            val = str(item).strip()
-            if val and val not in resolved_members:
-                resolved_members.append(val)
-    elif isinstance(memberIds, str) and memberIds.strip():
-        for part in memberIds.split(","):
-            val = part.strip()
-            if val and val not in resolved_members:
-                resolved_members.append(val)
-
-    if member_ids_csv.strip():
-        for part in member_ids_csv.split(","):
-            val = part.strip()
-            if val and val not in resolved_members:
-                resolved_members.append(val)
-
-    return await execute_in_foundry(
-        "upsert_faction_compendium",
-        {
-            "pack_id": pack_id,
-            "pack_label": pack_label,
-            "name": name,
-            "identifier": identifier,
-            "kind": kind,
-            "summary": summary,
-            "description": description,
-            "img": img,
-            "folder_name": folder_name,
-            "color": color,
-            "progressMax": progressMax,
-            "cap": cap,
-            "ranks": resolved_ranks if resolved_ranks is not None else [],
-            "memberIds": resolved_members,
-        },
-        timeout=35.0,
+async def send_chat_message(
+    content: str,
+    speaker: str = "Game Master",
+    whisper_gm: bool = False,
+) -> CallToolResult:
+    """Post an HTML or plain-text message to Foundry chat."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "send_chat_message",
+            {"content": content, "speaker": speaker, "whisper_gm": whisper_gm},
+        )
     )
 
 
@@ -825,260 +750,224 @@ async def _resolve_map_image(image_url: str, label_hint: str) -> tuple[str, str,
 async def list_scenes(
     folder_name: str = "",
     navigation_only: bool = False,
-) -> dict[str, Any]:
-    """List all scenes in the Foundry VTT world with dimensions, grid settings, background path, darkness, active state, and embedded element counts.
-    - folder_name: Optional Scenes sidebar folder filter (case-insensitive name or substring).
-    - navigation_only: If True, only returns scenes visible in the top navigation bar.
-    """
-    return await execute_in_foundry(
-        "list_scenes",
-        {
-            "folder": folder_name,
-            "navigation_only": navigation_only,
-        },
+) -> CallToolResult:
+    """List world scenes with dimensions, grid, darkness, active status, and element counts."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "list_scenes",
+            {"folder": folder_name, "navigation_only": navigation_only},
+        )
     )
 
 
 @mcp.tool()
-async def get_scene_details(
+async def get_scene(
     scene_name_or_id: str = "",
-) -> dict[str, Any]:
-    """Get full configuration and embedded canvas elements (walls, doors, lights, tokens, map notes, drawings, and tiles) for a Foundry VTT scene.
-    - scene_name_or_id: Scene ID or name (defaults to the active/viewed scene when empty).
-    """
-    return await execute_in_foundry(
-        "get_scene_details",
-        {"query": scene_name_or_id},
+    include_elements: bool = False,
+) -> CallToolResult:
+    """Inspect a scene (defaults to the active/viewed scene). Returns summary + tokens by default; set `include_elements=True` to include walls, lights, notes, drawings, and tiles."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "get_scene",
+            {"query": scene_name_or_id, "include_elements": include_elements},
+        )
+    )
+
+
+@mcp.tool()
+async def spawn_tokens(
+    spawns: list[dict[str, Any]],
+    scene_name_or_id: str = "",
+) -> CallToolResult:
+    """Spawn tokens onto a scene (active scene if empty). Each entry in `spawns`: `{'actor': 'Name/ID', 'count': 1, 'x': 1000, 'y': 1000, 'hidden': False, 'name': 'Optional Label'}`."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "spawn_tokens",
+            {"spawns": spawns, "scene_query": scene_name_or_id},
+        )
     )
 
 
 @mcp.tool()
 async def create_scene(
     name: str,
+    background_url: str = "",
     width: int = 0,
     height: int = 0,
-    background_url: str = "",
-    background_filename: str = "",
-    background_color: str = "#000000",
-    padding: float = 0.25,
-    grid_type: str = "square",
-    grid_size: int = 100,
-    grid_distance: float = 5.0,
-    grid_units: str = "ft",
-    grid_color: str = "#000000",
-    grid_alpha: float = 0.2,
-    background_offset_x: int = 0,
-    background_offset_y: int = 0,
-    token_vision: bool = True,
-    fog_exploration: bool = True,
-    global_light: bool = False,
-    darkness: float = 0.0,
-    navigation: bool = True,
-    activate: bool = False,
-    view: bool = False,
-    folder_name: str = "",
-    playlist_name: str = "",
-    journal_name: str = "",
-    walls: list[dict[str, Any]] | None = None,
-    lights: list[dict[str, Any]] | None = None,
-    notes: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Create a brand-new Foundry VTT Scene with optional battlemap upload, grid settings, lighting/vision, and initial walls, lights, and map pins.
-    - name: Display title of the scene.
-    - width / height: Canvas size in pixels. Leave 0 to auto-detect from `background_url` (or default to 4000x3000).
-    - background_url: HTTP(S) image URL (downloaded server-side and uploaded to `data/ai-maps`) or an existing Foundry asset path.
-    - grid_type: 'square' (default), 'gridless', 'hex_odd_r', 'hex_even_r', 'hex_odd_q', or 'hex_even_q'.
-    - grid_size: Pixels per grid square/hex (default 100, minimum 20).
-    - grid_distance / grid_units: Distance per grid space (default 5.0 'ft').
-    - token_vision / fog_exploration / global_light / darkness (0.0–1.0): Vision and lighting rules.
-    - activate: If True, immediately activates this scene for all players; `view=True` previews it for the GM without pulling players.
-    - walls: Optional list of wall dicts, e.g. {'c': [x1, y1, x2, y2], 'preset': 'wall'|'door'|'locked_door'|'secret_door'|'window'|'terrain'|'invisible'|'ethereal'}.
-    - lights: Optional list of ambient light dicts, e.g. {'x': 1000, 'y': 1000, 'bright': 20, 'dim': 40, 'color': '#ff9933', 'animation_type': 'torch'}.
-    - notes: Optional list of map pin dicts, e.g. {'x': 1200, 'y': 800, 'journal': 'Dungeon Key', 'page': 'Room 1', 'label': '1. Entry Hall'}.
+    grid: dict[str, Any] | None = None,
+    lighting: dict[str, Any] | None = None,
+    options: dict[str, Any] | None = None,
+    elements: dict[str, list[dict[str, Any]]] | None = None,
+) -> CallToolResult:
+    """Create a scene with optional battlemap (`background_url` HTTP URL or Foundry path; `width`/`height` 0 auto-detects dimensions).
+    - `grid`: `{'type': 'square'|'gridless'|'hex_odd_r'|..., 'size': 100, 'distance': 5, 'units': 'ft', 'offset_x': 0, 'offset_y': 0}`
+    - `lighting`: `{'darkness': 0.0..1.0, 'token_vision': True, 'fog_exploration': True, 'global_light': False}`
+    - `options`: `{'activate', 'view', 'navigation', 'padding', 'background_color', 'folder_name', 'playlist_name', 'journal_name'}`
     """
     b64, bg_path, auto_fname, err = await _resolve_map_image(background_url, name)
     if err:
-        return {"error": err}
+        return to_tool_result({"error": err})
 
-    return await execute_in_foundry(
-        "create_scene",
-        {
-            "name": name,
-            "width": width,
-            "height": height,
-            "background_base64": b64,
-            "background_path": bg_path,
-            "background_filename": background_filename or auto_fname,
-            "background_color": background_color,
-            "padding": padding,
-            "grid_type": grid_type,
-            "grid_size": grid_size,
-            "grid_distance": grid_distance,
-            "grid_units": grid_units,
-            "grid_color": grid_color,
-            "grid_alpha": grid_alpha,
-            "background_offset_x": background_offset_x,
-            "background_offset_y": background_offset_y,
-            "token_vision": token_vision,
-            "fog_exploration": fog_exploration,
-            "global_light": global_light,
-            "darkness": darkness,
-            "navigation": navigation,
-            "activate": activate,
-            "view": view,
-            "folder": folder_name,
-            "playlist_name": playlist_name,
-            "journal_name": journal_name,
-            "walls": walls or [],
-            "lights": lights or [],
-            "notes": notes or [],
-        },
-        timeout=35.0,
+    g = grid or {}
+    lt = lighting or {}
+    opts = options or {}
+    el = elements or {}
+
+    return to_tool_result(
+        await execute_in_foundry(
+            "create_scene",
+            {
+                "name": name,
+                "width": width,
+                "height": height,
+                "background_base64": b64,
+                "background_path": bg_path,
+                "background_filename": opts.get("background_filename", "") or auto_fname,
+                "background_color": opts.get("background_color", "#000000"),
+                "padding": opts.get("padding", 0.25),
+                "grid_type": g.get("type", "square"),
+                "grid_size": g.get("size", 100),
+                "grid_distance": g.get("distance", 5.0),
+                "grid_units": g.get("units", "ft"),
+                "grid_color": g.get("color", "#000000"),
+                "grid_alpha": g.get("alpha", 0.2),
+                "background_offset_x": g.get("offset_x", opts.get("background_offset_x", 0)),
+                "background_offset_y": g.get("offset_y", opts.get("background_offset_y", 0)),
+                "token_vision": lt.get("token_vision", True),
+                "fog_exploration": lt.get("fog_exploration", True),
+                "global_light": lt.get("global_light", False),
+                "darkness": lt.get("darkness", 0.0),
+                "navigation": opts.get("navigation", True),
+                "activate": opts.get("activate", False),
+                "view": opts.get("view", False),
+                "folder": opts.get("folder_name", opts.get("folder", "")),
+                "playlist_name": opts.get("playlist_name", ""),
+                "journal_name": opts.get("journal_name", ""),
+                "walls": el.get("walls", []),
+                "lights": el.get("lights", []),
+                "notes": el.get("notes", []),
+            },
+            timeout=35.0,
+        )
     )
 
 
 @mcp.tool()
 async def update_scene(
     scene_name_or_id: str = "",
-    new_name: str = "",
-    folder_name: str = "",
-    clear_folder: bool = False,
-    navigation: bool | None = None,
-    nav_name: str | None = None,
-    width: int | None = None,
-    height: int | None = None,
-    padding: float | None = None,
     background_url: str = "",
-    background_filename: str = "",
-    clear_background: bool = False,
-    auto_fit_image: bool = False,
-    background_color: str = "",
-    background_offset_x: int | None = None,
-    background_offset_y: int | None = None,
     grid: dict[str, Any] | None = None,
-    token_vision: bool | None = None,
-    fog_exploration: bool | None = None,
-    reset_fog: bool = False,
-    global_light: bool | None = None,
-    darkness: float | None = None,
-    playlist_name: str = "",
-    journal_name: str = "",
-    activate: bool = False,
-    view: bool = False,
+    lighting: dict[str, Any] | None = None,
+    options: dict[str, Any] | None = None,
     updates: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Update an existing Foundry VTT scene's dimensions, battlemap image, grid, lighting, fog, linked playlist/journal, or active status.
-    - scene_name_or_id: Scene ID or name (defaults to the active scene when empty).
-    - background_url: HTTP(S) image URL or internal Foundry asset path; set `clear_background=True` to remove the background image, or `auto_fit_image=True` to resize scene width/height to match the new image.
-    - grid: Optional dict with keys 'type' ('square'|'gridless'|'hex_odd_r'|'hex_even_r'|'hex_odd_q'|'hex_even_q'), 'size' (px), 'distance', 'units', 'color', 'alpha', 'thickness', 'offsetX', 'offsetY'.
-    - reset_fog: If True, resets explored fog of war for all players on this scene.
-    - playlist_name / journal_name: Link an audio playlist or journal entry by name/ID (pass 'none' to unlink).
-    - activate / view: `activate=True` pulls all players onto this scene; `view=True` opens it for the GM only.
-    - updates: Optional raw Foundry dot-path dict for advanced Scene fields (e.g. {'initial.x': 1500, 'initial.y': 1200, 'weather': 'rain'}).
+) -> CallToolResult:
+    """Update scene map, grid, lighting, audio playback, or active state (defaults to active scene).
+    - `grid`: `{'type', 'size', 'distance', 'units', 'color', 'alpha', 'thickness', 'offset_x', 'offset_y'}`
+    - `lighting`: `{'darkness', 'token_vision', 'fog_exploration', 'global_light', 'reset_fog'}`
+    - `options`: `{'new_name', 'folder_name', 'clear_folder', 'width', 'height', 'clear_background', 'auto_fit_image', 'playlist_name', 'play_playlist', 'stop_all_playlists', 'journal_name', 'activate', 'view'}`
     """
+    opts = options or {}
+    lt = lighting or {}
+    g = dict(grid or {})
+    if "offset_x" in g and "offsetX" not in g:
+        g["offsetX"] = g.pop("offset_x")
+    if "offset_y" in g and "offsetY" not in g:
+        g["offsetY"] = g.pop("offset_y")
+
     b64, bg_path, auto_fname, err = await _resolve_map_image(
-        background_url, new_name or scene_name_or_id or "scene"
+        background_url, opts.get("new_name") or scene_name_or_id or "scene"
     )
     if err:
-        return {"error": err}
+        return to_tool_result({"error": err})
 
-    return await execute_in_foundry(
-        "update_scene",
-        {
-            "query": scene_name_or_id,
-            "new_name": new_name,
-            "folder": folder_name,
-            "clear_folder": clear_folder,
-            "navigation": navigation,
-            "nav_name": nav_name,
-            "width": width,
-            "height": height,
-            "padding": padding,
-            "background_base64": b64,
-            "background_path": bg_path,
-            "background_filename": background_filename or auto_fname,
-            "clear_background": clear_background,
-            "auto_fit_image": auto_fit_image,
-            "background_color": background_color,
-            "background_offset_x": background_offset_x,
-            "background_offset_y": background_offset_y,
-            "grid": grid or {},
-            "token_vision": token_vision,
-            "fog_exploration": fog_exploration,
-            "reset_fog": reset_fog,
-            "global_light": global_light,
-            "darkness": darkness,
-            "playlist_name": playlist_name,
-            "journal_name": journal_name,
-            "activate": activate,
-            "view": view,
-            "updates": updates or {},
-        },
-        timeout=35.0,
+    return to_tool_result(
+        await execute_in_foundry(
+            "update_scene",
+            {
+                "query": scene_name_or_id,
+                "new_name": opts.get("new_name", ""),
+                "folder": opts.get("folder_name", opts.get("folder", "")),
+                "clear_folder": opts.get("clear_folder", False),
+                "navigation": opts.get("navigation"),
+                "nav_name": opts.get("nav_name"),
+                "width": opts.get("width"),
+                "height": opts.get("height"),
+                "padding": opts.get("padding"),
+                "background_base64": b64,
+                "background_path": bg_path,
+                "background_filename": opts.get("background_filename", "") or auto_fname,
+                "clear_background": opts.get("clear_background", False),
+                "auto_fit_image": opts.get("auto_fit_image", False),
+                "background_color": opts.get("background_color", ""),
+                "background_offset_x": opts.get("background_offset_x"),
+                "background_offset_y": opts.get("background_offset_y"),
+                "grid": g,
+                "token_vision": lt.get("token_vision"),
+                "fog_exploration": lt.get("fog_exploration"),
+                "reset_fog": lt.get("reset_fog", False),
+                "global_light": lt.get("global_light"),
+                "darkness": lt.get("darkness"),
+                "playlist_name": opts.get("playlist_name", ""),
+                "play_playlist": opts.get("play_playlist", ""),
+                "stop_all_playlists": opts.get("stop_all_playlists", False),
+                "journal_name": opts.get("journal_name", ""),
+                "activate": opts.get("activate", False),
+                "view": opts.get("view", False),
+                "updates": updates or {},
+            },
+            timeout=35.0,
+        )
     )
 
 
 @mcp.tool()
 async def update_scene_elements(
     scene_name_or_id: str = "",
-    walls_to_add: list[dict[str, Any]] | None = None,
-    walls_to_update: list[dict[str, Any]] | None = None,
-    walls_to_remove: list[str] | None = None,
-    clear_all_walls: bool = False,
-    lights_to_add: list[dict[str, Any]] | None = None,
-    lights_to_update: list[dict[str, Any]] | None = None,
-    lights_to_remove: list[str] | None = None,
-    clear_all_lights: bool = False,
-    notes_to_add: list[dict[str, Any]] | None = None,
-    notes_to_update: list[dict[str, Any]] | None = None,
-    notes_to_remove: list[str] | None = None,
-    clear_all_notes: bool = False,
-    drawings_to_add: list[dict[str, Any]] | None = None,
-    drawings_to_remove: list[str] | None = None,
-    clear_all_drawings: bool = False,
-    tiles_to_add: list[dict[str, Any]] | None = None,
-    tiles_to_remove: list[str] | None = None,
-    clear_all_tiles: bool = False,
-    tokens_to_update: list[dict[str, Any]] | None = None,
-    tokens_to_remove: list[str] | None = None,
+    add: dict[str, list[dict[str, Any]]] | None = None,
+    update: dict[str, list[dict[str, Any]]] | None = None,
+    remove: dict[str, list[str]] | None = None,
+    clear: list[Literal["walls", "lights", "notes", "drawings", "tiles"]] | None = None,
     delete_all_token_matches: bool = False,
-) -> dict[str, Any]:
-    """Batch-add, edit, or delete walls/doors, ambient lights, map pins/notes, drawings, tiles, and placed tokens on a Foundry VTT scene.
-    - scene_name_or_id: Scene ID or name (defaults to the active scene when empty). Use `get_scene_details` first to inspect existing element IDs and coordinates.
-    - walls_to_add / walls_to_update: Wall dicts with 'c': [x1, y1, x2, y2] (or x1/y1/x2/y2), optional 'preset' ('wall', 'door', 'open_door', 'locked_door', 'secret_door', 'window', 'terrain', 'invisible', 'ethereal', 'one_way_left', 'one_way_right'), or individual 'door' ('none'|'door'|'secret'), 'door_state' ('closed'|'open'|'locked'), 'move' ('normal'|'none'), 'sight'/'light'/'sound' ('normal'|'limited'|'none'|'proximity'|'distance'), and 'dir' ('both'|'left'|'right'). Include 'id' in walls_to_update.
-    - lights_to_add / lights_to_update: Light dicts with 'x', 'y', 'bright', 'dim', 'color' ('#ff9933'), 'alpha' (0–1), 'angle' (0–360), 'rotation', 'walls' (bool), 'vision' (bool), 'hidden' (bool), 'negative' (bool), 'animation_type' ('torch', 'pulse', 'fog', 'sunburst', 'ghost', 'fairy', etc.), 'animation_speed' (1–10), 'animation_intensity' (1–10). Include 'id' in lights_to_update.
-    - notes_to_add / notes_to_update: Map pin dicts with 'x', 'y', 'journal' (journal name or ID), 'page' (optional page title or ID), 'label'/'text', 'icon' (e.g. 'icons/svg/book.svg'), 'icon_size' (>=32), 'text_color', 'global' (bool). Include 'id' or 'query' in notes_to_update.
-    - drawings_to_add: Room label or zone dicts with 'x', 'y', 'width', 'height', 'shape_type' ('rectangle'|'ellipse'|'polygon'), 'points', 'text', 'font_size', 'text_color', 'stroke_color', 'fill_color', 'fill_alpha', 'hidden'.
-    - tiles_to_add: Prop/roof tile dicts with 'src' (Foundry asset path), 'x', 'y', 'width', 'height', 'elevation', 'overhead' (bool), 'rotation', 'alpha', 'hidden'.
-    - tokens_to_update / tokens_to_remove: Reposition, rotate, resize, hide/reveal, or delete placed tokens via 'query' or 'id' ({'query': 'Goblin 1', 'x': 1400, 'y': 900, 'hidden': False, 'elevation': 10, 'disposition': -1}).
+) -> CallToolResult:
+    """Batch-add, update, remove, or clear canvas elements on a scene (active scene if empty).
+    - `add`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`.
+    - `update`: Keys `'walls'`, `'lights'`, `'notes'`, `'tokens'` (include `'id'` or `'query'`).
+    - `remove`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`, `'tokens'` (IDs or names).
     """
-    return await execute_in_foundry(
-        "update_scene_elements",
-        {
-            "query": scene_name_or_id,
-            "walls_to_add": walls_to_add or [],
-            "walls_to_update": walls_to_update or [],
-            "walls_to_remove": walls_to_remove or [],
-            "clear_all_walls": clear_all_walls,
-            "lights_to_add": lights_to_add or [],
-            "lights_to_update": lights_to_update or [],
-            "lights_to_remove": lights_to_remove or [],
-            "clear_all_lights": clear_all_lights,
-            "notes_to_add": notes_to_add or [],
-            "notes_to_update": notes_to_update or [],
-            "notes_to_remove": notes_to_remove or [],
-            "clear_all_notes": clear_all_notes,
-            "drawings_to_add": drawings_to_add or [],
-            "drawings_to_remove": drawings_to_remove or [],
-            "clear_all_drawings": clear_all_drawings,
-            "tiles_to_add": tiles_to_add or [],
-            "tiles_to_remove": tiles_to_remove or [],
-            "clear_all_tiles": clear_all_tiles,
-            "tokens_to_update": tokens_to_update or [],
-            "tokens_to_remove": tokens_to_remove or [],
-            "delete_all_token_matches": delete_all_token_matches,
-        },
-        timeout=35.0,
+    to_add = add or {}
+    to_upd = update or {}
+    to_rem = remove or {}
+    clear_set = set(clear or [])
+
+    return to_tool_result(
+        await execute_in_foundry(
+            "update_scene_elements",
+            {
+                "query": scene_name_or_id,
+                "walls_to_add": to_add.get("walls", []),
+                "walls_to_update": to_upd.get("walls", []),
+                "walls_to_remove": to_rem.get("walls", []),
+                "clear_all_walls": "walls" in clear_set,
+                "lights_to_add": to_add.get("lights", []),
+                "lights_to_update": to_upd.get("lights", []),
+                "lights_to_remove": to_rem.get("lights", []),
+                "clear_all_lights": "lights" in clear_set,
+                "notes_to_add": to_add.get("notes", []),
+                "notes_to_update": to_upd.get("notes", []),
+                "notes_to_remove": to_rem.get("notes", []),
+                "clear_all_notes": "notes" in clear_set,
+                "drawings_to_add": to_add.get("drawings", []),
+                "drawings_to_remove": to_rem.get("drawings", []),
+                "clear_all_drawings": "drawings" in clear_set,
+                "tiles_to_add": to_add.get("tiles", []),
+                "tiles_to_remove": to_rem.get("tiles", []),
+                "clear_all_tiles": "tiles" in clear_set,
+                "tokens_to_update": to_upd.get("tokens", []),
+                "tokens_to_remove": to_rem.get("tokens", []),
+                "delete_all_token_matches": delete_all_token_matches,
+            },
+            timeout=35.0,
+        )
     )
 
 
@@ -1086,17 +975,14 @@ async def update_scene_elements(
 async def delete_scene(
     scene_name_or_id: str,
     allow_active: bool = False,
-) -> dict[str, Any]:
-    """Permanently delete a Foundry VTT scene by name or ID.
-    Refuses to delete the currently active scene unless `allow_active=True` is explicitly passed or another scene is activated first.
-    """
-    return await execute_in_foundry(
-        "delete_scene",
-        {
-            "query": scene_name_or_id,
-            "allow_active": allow_active,
-        },
-        timeout=25.0,
+) -> CallToolResult:
+    """Delete a scene by name or ID (refuses to delete the active scene unless `allow_active=True`)."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "delete_scene",
+            {"query": scene_name_or_id, "allow_active": allow_active},
+            timeout=25.0,
+        )
     )
 
 
@@ -1130,57 +1016,37 @@ def _store_snapshot(raw_bytes: bytes, mime_type: str) -> str:
 @mcp.tool()
 async def capture_scene_snapshot(
     scene_name_or_id: str = "",
-    mode: str = "scene",
+    mode: Literal["scene", "viewport", "region"] = "scene",
     focus_token: str = "",
-    x: int | None = None,
-    y: int | None = None,
-    width: int | None = None,
-    height: int | None = None,
-    max_dimension: int = 1280,
-    image_format: str = "jpeg",
-    show_coordinates: bool = True,
-    show_token_labels: bool = True,
-    include_padding: bool = False,
-    switch_view: bool = True,
+    region: dict[str, int] | None = None,
+    options: dict[str, Any] | None = None,
 ) -> CallToolResult:
-    """Capture a live visual snapshot of a Foundry VTT scene (map, walls/lighting, drawings, tiles, and tokens) and return both native MCP ImageContent and a shareable Markdown preview URL.
-    - scene_name_or_id: Scene ID or name (defaults to the active/viewed scene when empty).
-    - mode: 'scene' (full map area, default), 'viewport' (current GM camera zoom/pan), or 'region' (cropped box).
-    - focus_token: Optional token name or ID to center a zoomed tactical crop around.
-    - x / y / width / height: Optional explicit Foundry world-pixel rectangle for 'region' mode.
-    - max_dimension: Maximum output image width/height in pixels (256–2048, default 1280).
-    - image_format: 'jpeg' (default, compact & universally supported), 'webp', or 'png'.
-    - show_coordinates: Draws Foundry (x, y) pixel ruler ticks along the top/left edges for accurate placement of walls, lights, and tokens.
-    - show_token_labels: Draws readable disposition-colored nameplates under visible tokens.
-    - include_padding: In 'scene' mode, include Foundry's outer canvas padding border if True.
-    - switch_view: If True and `scene_name_or_id` isn't currently viewed by the GM, switches the GM view to render it live.
-    Tip: Include the returned `markdownImage` (`![...](snapshotUrl)`) in your reply whenever the user wants to see the scene in chat.
+    """Capture a visual snapshot of a scene as MCP `ImageContent` plus a shareable `markdownImage` URL.
+    - `region`: `{'x': int, 'y': int, 'width': int, 'height': int}` for `'region'` mode (or set `focus_token`).
+    - `options`: `{'max_dimension': 1280, 'image_format': 'jpeg'|'webp'|'png', 'show_coordinates': True, 'show_token_labels': True, 'include_padding': False, 'switch_view': True}`.
     """
+    opts = options or {}
+    reg = region or {}
     payload: dict[str, Any] = {
         "query": scene_name_or_id,
         "mode": mode,
         "focus_token": focus_token,
-        "max_dimension": max_dimension,
-        "format": image_format,
-        "show_coordinates": show_coordinates,
-        "show_token_labels": show_token_labels,
-        "include_padding": include_padding,
-        "switch_view": switch_view,
+        "max_dimension": opts.get("max_dimension", 1280),
+        "format": opts.get("image_format", opts.get("format", "jpeg")),
+        "show_coordinates": opts.get("show_coordinates", True),
+        "show_token_labels": opts.get("show_token_labels", True),
+        "include_padding": opts.get("include_padding", False),
+        "switch_view": opts.get("switch_view", True),
     }
-    if x is not None:
-        payload["x"] = x
-    if y is not None:
-        payload["y"] = y
-    if width is not None:
-        payload["width"] = width
-    if height is not None:
-        payload["height"] = height
+    for key in ("x", "y", "width", "height"):
+        if reg.get(key) is not None:
+            payload[key] = reg[key]
 
     res = await execute_in_foundry("capture_scene_snapshot", payload, timeout=35.0)
     if not isinstance(res, dict) or res.get("error"):
         err_msg = res.get("error") if isinstance(res, dict) else "Unexpected bridge response"
         return CallToolResult(
-            content=[TextContent(type="text", text=json.dumps({"error": err_msg}))],
+            content=[TextContent(type="text", text=json.dumps({"error": err_msg}, separators=(",", ":")))],
             isError=True,
         )
 
@@ -1191,7 +1057,7 @@ async def capture_scene_snapshot(
             content=[
                 TextContent(
                     type="text",
-                    text=json.dumps({"error": "Foundry returned an empty snapshot image."}),
+                    text=json.dumps({"error": "Foundry returned an empty snapshot image."}, separators=(",", ":")),
                 )
             ],
             isError=True,
@@ -1209,7 +1075,7 @@ async def capture_scene_snapshot(
 
     return CallToolResult(
         content=[
-            TextContent(type="text", text=json.dumps(res)),
+            TextContent(type="text", text=json.dumps(res, separators=(",", ":"))),
             ImageContent(type="image", data=image_b64, mimeType=mime_type),
         ]
     )

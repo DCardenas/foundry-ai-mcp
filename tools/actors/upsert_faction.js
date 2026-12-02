@@ -5,20 +5,11 @@ import {
 } from '../helpers.js';
 import { registerTool } from '../registry.js';
 
-function normalizeRanksInput(rawRanks, rawRanksJson) {
-  let source = rawRanks;
-  if (
-    source === undefined ||
-    source === null ||
-    (typeof source === 'string' && !source.trim())
-  ) {
-    source = rawRanksJson;
-  }
-
-  if (source === undefined || source === null) {
+function normalizeRanksInput(rawRanks) {
+  if (rawRanks === undefined || rawRanks === null) {
     return { ranks: [] };
   }
-
+  let source = rawRanks;
   if (typeof source === 'string') {
     const trimmed = source.trim();
     if (!trimmed) return { ranks: [] };
@@ -30,7 +21,6 @@ function normalizeRanksInput(rawRanks, rawRanksJson) {
       };
     }
   }
-
   if (Array.isArray(source)) {
     return { ranks: source };
   }
@@ -40,7 +30,7 @@ function normalizeRanksInput(rawRanks, rawRanksJson) {
   return { ranks: [] };
 }
 
-function normalizeMemberQueries(rawMemberIds, rawMemberIdsCsv) {
+function normalizeMemberQueries(rawMemberIds) {
   const queries = [];
   const pushQuery = (val) => {
     const trimmed = String(val ?? '').trim();
@@ -63,12 +53,6 @@ function normalizeMemberQueries(rawMemberIds, rawMemberIdsCsv) {
     }
   }
 
-  if (typeof rawMemberIdsCsv === 'string' && rawMemberIdsCsv.trim()) {
-    for (const part of rawMemberIdsCsv.split(',')) {
-      pushQuery(part);
-    }
-  }
-
   return queries;
 }
 
@@ -80,13 +64,18 @@ function humanizeSlug(slug) {
     .join(' ');
 }
 
+function markKeyDeletion(targetObj, keyToRemove) {
+  const ForcedDeletion = foundry.data?.operators?.ForcedDeletion;
+  if (ForcedDeletion) {
+    targetObj[keyToRemove] = new ForcedDeletion();
+  } else {
+    targetObj[`-=${keyToRemove}`] = null;
+  }
+}
+
 async function resolveOrCreateActorCompendium(game, rawPackId, rawPackLabel) {
   const packIdStr = String(rawPackId ?? '').trim();
   const packLabelStr = String(rawPackLabel ?? '').trim();
-
-  if (!packIdStr && !packLabelStr) {
-    return { error: 'pack_id or pack_label is required.' };
-  }
 
   const strippedId = packIdStr.replace(/^world\./i, '');
   const slug = slugifyCompendiumName(strippedId || packLabelStr);
@@ -161,7 +150,46 @@ async function resolveOrCreateActorCompendium(game, rawPackId, rawPackLabel) {
   return { pack };
 }
 
-async function upsertFactionCompendium(game, payload = {}) {
+async function applyFactionUpdate(existingDoc, factionData, systemRanks, flagRanks, trimmedFolder, folder) {
+  const cleanedSystemRanks = { ...systemRanks };
+  for (const oldId of Object.keys(existingDoc.system?.ranks || {})) {
+    if (!Object.prototype.hasOwnProperty.call(systemRanks, oldId)) {
+      markKeyDeletion(cleanedSystemRanks, oldId);
+    }
+  }
+
+  const cleanedFlagRanks = { ...flagRanks };
+  for (const oldId of Object.keys(
+    existingDoc.flags?.['faction-standing']?.ranks || {},
+  )) {
+    if (!Object.prototype.hasOwnProperty.call(flagRanks, oldId)) {
+      markKeyDeletion(cleanedFlagRanks, oldId);
+    }
+  }
+
+  const updateData = {
+    name: factionData.name,
+    img: factionData.img,
+    system: {
+      ...factionData.system,
+      ranks: cleanedSystemRanks,
+    },
+    flags: {
+      'faction-standing': {
+        ...factionData.flags['faction-standing'],
+        ranks: cleanedFlagRanks,
+      },
+    },
+  };
+  if (trimmedFolder) {
+    updateData.folder = folder;
+  }
+
+  await existingDoc.update(updateData);
+  return existingDoc;
+}
+
+async function upsertFaction(game, payload = {}) {
   const {
     pack_id = '',
     pack_label = '',
@@ -175,9 +203,7 @@ async function upsertFactionCompendium(game, payload = {}) {
     color = '#c7a600',
     cap = null,
     ranks,
-    ranks_json = '',
-    memberIds,
-    member_ids_csv = '',
+    member_ids,
   } = payload;
 
   const trimmedName = String(name ?? '').trim();
@@ -185,7 +211,7 @@ async function upsertFactionCompendium(game, payload = {}) {
     return { error: 'Faction name is required.' };
   }
 
-  const parsedRanksResult = normalizeRanksInput(ranks, ranks_json);
+  const parsedRanksResult = normalizeRanksInput(ranks);
   if (parsedRanksResult.error) {
     return { error: parsedRanksResult.error };
   }
@@ -193,13 +219,18 @@ async function upsertFactionCompendium(game, payload = {}) {
     (r) => r && typeof r === 'object',
   );
 
-  const { pack, error: packError } = await resolveOrCreateActorCompendium(
-    game,
-    pack_id || payload.packId,
-    pack_label || payload.packLabel,
+  const hasPackTarget = Boolean(
+    String(pack_id || '').trim() || String(pack_label || '').trim(),
   );
-  if (packError) {
-    return { error: packError };
+  let pack = null;
+  if (hasPackTarget) {
+    const packRes = await resolveOrCreateActorCompendium(
+      game,
+      pack_id,
+      pack_label,
+    );
+    if (packRes.error) return { error: packRes.error };
+    pack = packRes.pack;
   }
 
   const systemRanks = {};
@@ -230,11 +261,11 @@ async function upsertFactionCompendium(game, payload = {}) {
       game,
       trimmedFolder,
       'Actor',
-      pack.collection,
+      pack ? pack.collection : '',
     );
   }
 
-  const memberQueries = normalizeMemberQueries(memberIds, member_ids_csv);
+  const memberQueries = normalizeMemberQueries(member_ids ?? payload.memberIds);
   const members = [];
   const seenUuids = new Set();
 
@@ -266,7 +297,7 @@ async function upsertFactionCompendium(game, payload = {}) {
       ? trimmedName.slugify({ strict: true })
       : slugifyCompendiumName(trimmedName));
 
-  const rawProgressMax = payload.progressMax ?? payload.progress_max ?? 50;
+  const rawProgressMax = payload.progress_max ?? payload.progressMax ?? 50;
   const parsedProgressMax = Number(rawProgressMax);
   const resolvedProgressMax = Number.isFinite(parsedProgressMax)
     ? parsedProgressMax
@@ -275,7 +306,7 @@ async function upsertFactionCompendium(game, payload = {}) {
   let resolvedCap = null;
   if (cap !== null && cap !== undefined && cap !== '') {
     const parsedCap = Number(cap);
-    if (Number.isFinite(parsedCap)) {
+    if (Number.isFinite(parsedCap) && parsedCap > 0) {
       resolvedCap = parsedCap;
     }
   }
@@ -310,90 +341,93 @@ async function upsertFactionCompendium(game, payload = {}) {
     },
   };
 
-  const index = await pack.getIndex({ fields: ['system.identifier'] });
-  const entries = Array.from(index || []);
   const targetIdfLower = resolvedIdentifier.toLowerCase();
   const targetNameLower = trimmedName.toLowerCase();
 
-  const matchingEntry =
-    (targetIdfLower &&
-      entries.find((entry) => {
-        const entryIdf = String(
-          entry?.system?.identifier ?? entry?.['system.identifier'] ?? '',
-        ).toLowerCase();
-        return entryIdf === targetIdfLower;
-      })) ||
-    entries.find(
-      (entry) => String(entry?.name ?? '').toLowerCase() === targetNameLower,
-    ) ||
-    null;
-
   let doc = null;
-  if (matchingEntry) {
-    const existingDoc = await pack.getDocument(matchingEntry._id);
-    if (existingDoc && existingDoc.type === 'faction') {
-      const cleanedSystemRanks = { ...systemRanks };
-      for (const oldId of Object.keys(existingDoc.system?.ranks || {})) {
-        if (!Object.prototype.hasOwnProperty.call(systemRanks, oldId)) {
-          cleanedSystemRanks[`-=${oldId}`] = null;
-        }
-      }
+  if (pack) {
+    const index = await pack.getIndex({ fields: ['system.identifier'] });
+    const entries = Array.from(index || []);
+    const matchingEntry =
+      (targetIdfLower &&
+        entries.find((entry) => {
+          const entryIdf = String(
+            entry?.system?.identifier ?? entry?.['system.identifier'] ?? '',
+          ).toLowerCase();
+          return entryIdf === targetIdfLower;
+        })) ||
+      entries.find(
+        (entry) => String(entry?.name ?? '').toLowerCase() === targetNameLower,
+      ) ||
+      null;
 
-      const cleanedFlagRanks = { ...flagRanks };
-      for (const oldId of Object.keys(
-        existingDoc.flags?.['faction-standing']?.ranks || {},
-      )) {
-        if (!Object.prototype.hasOwnProperty.call(flagRanks, oldId)) {
-          cleanedFlagRanks[`-=${oldId}`] = null;
-        }
+    if (matchingEntry) {
+      const existingDoc = await pack.getDocument(matchingEntry._id);
+      if (existingDoc && existingDoc.type === 'faction') {
+        doc = await applyFactionUpdate(
+          existingDoc,
+          factionData,
+          systemRanks,
+          flagRanks,
+          trimmedFolder,
+          folder,
+        );
+      } else if (existingDoc) {
+        const ActorCls =
+          pack.documentClass ??
+          foundry.utils?.getDocumentClass?.('Actor') ??
+          Actor;
+        await ActorCls.deleteDocuments([existingDoc.id], {
+          pack: pack.collection,
+        });
       }
+    }
 
-      const updateData = {
-        name: factionData.name,
-        img: factionData.img,
-        system: {
-          ...factionData.system,
-          ranks: cleanedSystemRanks,
-        },
-        flags: {
-          'faction-standing': {
-            ...factionData.flags['faction-standing'],
-            ranks: cleanedFlagRanks,
-          },
-        },
-      };
-      if (trimmedFolder) {
-        updateData.folder = folder;
-      }
-
-      await existingDoc.update(updateData);
-      doc = existingDoc;
-    } else if (existingDoc) {
-      const ActorCls =
-        pack.documentClass ??
-        foundry.utils?.getDocumentClass?.('Actor') ??
-        Actor;
-      await ActorCls.deleteDocuments([existingDoc.id], {
+    if (!doc) {
+      doc = await Actor.implementation.create(factionData, {
         pack: pack.collection,
+        renderSheet: false,
+      });
+    }
+  } else {
+    const existingWorldFaction =
+      game.actors.find(
+        (a) =>
+          a.type === 'faction' &&
+          String(a.system?.identifier ?? '').toLowerCase() === targetIdfLower,
+      ) ||
+      game.actors.find(
+        (a) =>
+          a.type === 'faction' &&
+          String(a.name ?? '').toLowerCase() === targetNameLower,
+      ) ||
+      null;
+
+    if (existingWorldFaction) {
+      doc = await applyFactionUpdate(
+        existingWorldFaction,
+        factionData,
+        systemRanks,
+        flagRanks,
+        trimmedFolder,
+        folder,
+      );
+    } else {
+      doc = await Actor.implementation.create(factionData, {
+        renderSheet: false,
       });
     }
   }
 
-  if (!doc) {
-    doc = await Actor.create(factionData, {
-      pack: pack.collection,
-      renderSheet: false,
-    });
-  }
-
   return {
     createdOrUpdated: true,
-    packId: pack.collection,
+    packId: pack?.collection ?? null,
     id: doc.id,
     name: doc.name,
+    identifier: resolvedIdentifier,
     ranksCount: normalizedRanks.length,
+    membersCount: members.length,
   };
 }
 
-registerTool('upsert_faction_compendium', upsertFactionCompendium);
-registerTool('create_faction_in_compendium', upsertFactionCompendium);
+registerTool('upsert_faction', upsertFaction);

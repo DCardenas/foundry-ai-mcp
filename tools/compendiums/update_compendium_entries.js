@@ -186,7 +186,7 @@ async function updateCompendiumEntries(game, payload = {}) {
 
   if (pack.locked) {
     return {
-      error: `Compendium pack "${pack.metadata?.label ?? pack.collection}" (${pack.collection}) is locked. Unlock it first using update_compendium_pack with locked=false.`,
+      error: `Compendium pack "${pack.metadata?.label ?? pack.collection}" (${pack.collection}) is locked. Unlock it first using manage_compendium_pack(action="update", pack_id_or_label="${pack.collection}", locked=false).`,
     };
   }
 
