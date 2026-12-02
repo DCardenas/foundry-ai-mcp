@@ -1,0 +1,420 @@
+import { findScene } from '../helpers.js';
+import { registerTool } from '../registry.js';
+
+function chooseTickStep(spanPx, gridSize) {
+  const baseGrid = Math.max(50, Number(gridSize) || 100);
+  const candidates = [
+    baseGrid,
+    baseGrid * 2,
+    baseGrid * 5,
+    baseGrid * 10,
+    baseGrid * 20,
+  ];
+  for (const step of candidates) {
+    if (spanPx / step <= 12) return step;
+  }
+  return Math.max(500, Math.ceil(spanPx / 10 / 100) * 100);
+}
+
+function drawCoordinateOverlay(ctx, outW, outH, cropX, cropY, cropW, cropH, scale, gridSize) {
+  const stepX = chooseTickStep(cropW, gridSize);
+  const stepY = chooseTickStep(cropH, gridSize);
+  const fontSize = Math.max(10, Math.min(13, Math.round(outW / 95)));
+
+  ctx.save();
+  ctx.font = `bold ${fontSize}px monospace`;
+  ctx.textBaseline = 'middle';
+
+  // Subtle grid guide lines at major tick intervals
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1;
+
+  const startX = Math.ceil(cropX / stepX) * stepX;
+  for (let wx = startX; wx <= cropX + cropW; wx += stepX) {
+    const sx = Math.round((wx - cropX) * scale);
+    if (sx < 24 || sx > outW - 14) continue;
+
+    ctx.beginPath();
+    ctx.moveTo(sx + 0.5, 0);
+    ctx.lineTo(sx + 0.5, outH);
+    ctx.stroke();
+
+    const label = String(Math.round(wx));
+    const padX = 4;
+    const textW = ctx.measureText(label).width;
+    const boxW = textW + padX * 2;
+    const boxH = fontSize + 6;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.fillRect(sx - boxW / 2, 3, boxW, boxH);
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, sx, 3 + boxH / 2);
+  }
+
+  const startY = Math.ceil(cropY / stepY) * stepY;
+  for (let wy = startY; wy <= cropY + cropH; wy += stepY) {
+    const sy = Math.round((wy - cropY) * scale);
+    if (sy < 22 || sy > outH - 12) continue;
+
+    ctx.beginPath();
+    ctx.moveTo(0, sy + 0.5);
+    ctx.lineTo(outW, sy + 0.5);
+    ctx.stroke();
+
+    const label = String(Math.round(wy));
+    const padX = 4;
+    const textW = ctx.measureText(label).width;
+    const boxW = textW + padX * 2;
+    const boxH = fontSize + 6;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.fillRect(3, sy - boxH / 2, boxW, boxH);
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'left';
+    ctx.fillText(label, 3 + padX, sy);
+  }
+
+  ctx.restore();
+}
+
+function drawTokenLabels(ctx, scene, outW, outH, cropX, cropY, cropW, cropH, scale, gridSize) {
+  const tokens = Array.from(scene.tokens || []);
+  if (tokens.length === 0) return;
+
+  const fontSize = Math.max(10, Math.min(13, Math.round(outW / 95)));
+  ctx.save();
+  ctx.font = `bold ${fontSize}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (const tok of tokens) {
+    const tokW = (Number(tok.width) || 1) * gridSize;
+    const tokH = (Number(tok.height) || 1) * gridSize;
+    const cx = Number(tok.x) + tokW / 2;
+    const bottomY = Number(tok.y) + tokH;
+
+    if (
+      cx < cropX ||
+      cx > cropX + cropW ||
+      bottomY < cropY ||
+      Number(tok.y) > cropY + cropH
+    ) {
+      continue;
+    }
+
+    const sx = Math.round((cx - cropX) * scale);
+    const sy = Math.min(outH - 10, Math.max(12, Math.round((bottomY - cropY) * scale) + 8));
+    const rawName = String(tok.name || 'Token').trim();
+    const label = tok.hidden ? `[Hidden] ${rawName}` : rawName;
+
+    const textW = ctx.measureText(label).width;
+    const boxW = textW + 8;
+    const boxH = fontSize + 5;
+
+    ctx.fillStyle = tok.hidden ? 'rgba(30, 41, 59, 0.82)' : 'rgba(0, 0, 0, 0.78)';
+    ctx.fillRect(sx - boxW / 2, sy - boxH / 2, boxW, boxH);
+    ctx.strokeStyle =
+      tok.disposition === 1
+        ? '#22c55e'
+        : tok.disposition === -1
+          ? '#ef4444'
+          : '#eab308';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(sx - boxW / 2 + 0.5, sy - boxH / 2 + 0.5, boxW - 1, boxH - 1);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(label, sx, sy);
+  }
+
+  ctx.restore();
+}
+
+async function waitForCanvasScene(sceneId, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (
+      globalThis.canvas?.ready &&
+      globalThis.canvas?.scene?.id === sceneId &&
+      globalThis.canvas?.app?.renderer
+    ) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return Boolean(
+    globalThis.canvas?.ready && globalThis.canvas?.scene?.id === sceneId,
+  );
+}
+
+function parseDataUrl(dataUrl, fallbackMime = 'image/jpeg') {
+  const str = String(dataUrl || '');
+  const match = str.match(/^data:([^;]+);base64,(.+)$/);
+  if (match) {
+    return { mimeType: match[1], base64: match[2] };
+  }
+  return { mimeType: fallbackMime, base64: str };
+}
+
+async function captureSceneSnapshot(game, payload = {}) {
+  const rawQuery = String(payload.query ?? '').trim();
+  const scene = findScene(game, rawQuery, true);
+  if (!scene) {
+    return {
+      error: rawQuery
+        ? `Scene not found: ${rawQuery}`
+        : 'No active or viewed scene found to snapshot.',
+    };
+  }
+
+  const maxDimension = Math.min(
+    2048,
+    Math.max(256, Math.round(Number(payload.max_dimension || 1280))),
+  );
+  const formatKey = String(payload.format || 'jpeg')
+    .trim()
+    .toLowerCase();
+  const mimeType =
+    formatKey === 'png'
+      ? 'image/png'
+      : formatKey === 'webp'
+        ? 'image/webp'
+        : 'image/jpeg';
+  const quality = Math.min(1, Math.max(0.3, Number(payload.quality || 0.84)));
+
+  if (
+    payload.switch_view !== false &&
+    globalThis.canvas?.scene?.id !== scene.id &&
+    typeof scene.view === 'function'
+  ) {
+    try {
+      await scene.view();
+      await waitForCanvasScene(scene.id, 4000);
+    } catch (_) {}
+  }
+
+  const canvasObj = globalThis.canvas;
+  const canExtractLive = Boolean(
+    canvasObj?.ready &&
+      canvasObj?.scene?.id === scene.id &&
+      canvasObj?.app?.renderer?.extract &&
+      canvasObj?.stage &&
+      globalThis.PIXI?.RenderTexture,
+  );
+
+  if (!canExtractLive) {
+    if (typeof scene.createThumbnail === 'function') {
+      try {
+        const thumbRes = await scene.createThumbnail({
+          width: maxDimension,
+          height: maxDimension,
+        });
+        if (thumbRes?.thumb) {
+          const parsed = parseDataUrl(thumbRes.thumb, 'image/webp');
+          return {
+            sceneId: scene.id,
+            sceneName: scene.name,
+            mode: 'thumbnail_fallback',
+            mimeType: parsed.mimeType,
+            imageBase64: parsed.base64,
+            imageWidth: thumbRes.width ?? null,
+            imageHeight: thumbRes.height ?? null,
+            bounds: {
+              x: 0,
+              y: 0,
+              width: scene.width,
+              height: scene.height,
+            },
+            gridSize: scene.grid?.size ?? 100,
+            gridDistance: scene.grid?.distance ?? 5,
+            gridUnits: scene.grid?.units ?? 'ft',
+          };
+        }
+      } catch (_) {}
+    }
+    return {
+      error: `Live WebGL canvas is not ready for scene "${scene.name}". Ensure the GM browser tab has the canvas enabled and viewing the scene.`,
+    };
+  }
+
+  const dims = canvasObj.dimensions || {};
+  const gridSize = scene.grid?.size || dims.size || 100;
+  const sceneRectX = dims.sceneX ?? 0;
+  const sceneRectY = dims.sceneY ?? 0;
+  const sceneRectW = dims.sceneWidth ?? scene.width ?? 2000;
+  const sceneRectH = dims.sceneHeight ?? scene.height ?? 2000;
+
+  let mode = String(payload.mode || 'scene')
+    .trim()
+    .toLowerCase();
+  const focusTokenQuery = String(payload.focus_token || '').trim();
+  const hasExplicitRegion =
+    payload.x !== undefined &&
+    payload.x !== null &&
+    payload.y !== undefined &&
+    payload.y !== null;
+
+  if (focusTokenQuery || hasExplicitRegion) {
+    mode = 'region';
+  }
+
+  let cropX = sceneRectX;
+  let cropY = sceneRectY;
+  let cropW = sceneRectW;
+  let cropH = sceneRectH;
+
+  if (mode === 'viewport') {
+    const screen = canvasObj.app.renderer.screen;
+    const topLeft = canvasObj.stage.toLocal({ x: 0, y: 0 });
+    const bottomRight = canvasObj.stage.toLocal({
+      x: screen.width,
+      y: screen.height,
+    });
+    cropX = topLeft.x;
+    cropY = topLeft.y;
+    cropW = Math.max(100, bottomRight.x - topLeft.x);
+    cropH = Math.max(100, bottomRight.y - topLeft.y);
+  } else if (mode === 'region') {
+    const regW = Math.max(
+      gridSize * 2,
+      Number(payload.width || gridSize * 12),
+    );
+    const regH = Math.max(
+      gridSize * 2,
+      Number(payload.height || gridSize * 12),
+    );
+    if (focusTokenQuery) {
+      const fq = focusTokenQuery.toLowerCase();
+      const tok =
+        scene.tokens.get(focusTokenQuery) ||
+        scene.tokens.find((t) => t.name?.toLowerCase() === fq) ||
+        scene.tokens.find((t) => t.name?.toLowerCase().includes(fq));
+      if (!tok) {
+        return {
+          error: `Token not found on scene "${scene.name}": ${focusTokenQuery}`,
+        };
+      }
+      const centerX = tok.x + ((tok.width || 1) * gridSize) / 2;
+      const centerY = tok.y + ((tok.height || 1) * gridSize) / 2;
+      cropX = centerX - regW / 2;
+      cropY = centerY - regH / 2;
+      cropW = regW;
+      cropH = regH;
+    } else {
+      cropX = Number(payload.x);
+      cropY = Number(payload.y);
+      cropW = regW;
+      cropH = regH;
+    }
+  } else if (payload.include_padding) {
+    cropX = 0;
+    cropY = 0;
+    cropW = dims.width || sceneRectW;
+    cropH = dims.height || sceneRectH;
+  }
+
+  const scale = Math.min(1, maxDimension / Math.max(cropW, cropH));
+  const outW = Math.max(1, Math.round(cropW * scale));
+  const outH = Math.max(1, Math.round(cropH * scale));
+
+  const renderer = canvasObj.app.renderer;
+  const stage = canvasObj.stage;
+  const rt = PIXI.RenderTexture.create({
+    width: outW,
+    height: outH,
+    resolution: 1,
+  });
+
+  const prevPivotX = stage.pivot.x;
+  const prevPivotY = stage.pivot.y;
+  const prevPosX = stage.position.x;
+  const prevPosY = stage.position.y;
+  const prevScaleX = stage.scale.x;
+  const prevScaleY = stage.scale.y;
+
+  let extractedCanvas = null;
+  try {
+    stage.pivot.set(cropX, cropY);
+    stage.position.set(0, 0);
+    stage.scale.set(scale, scale);
+
+    renderer.render(stage, {
+      renderTexture: rt,
+      clear: true,
+    });
+  } finally {
+    stage.pivot.set(prevPivotX, prevPivotY);
+    stage.position.set(prevPosX, prevPosY);
+    stage.scale.set(prevScaleX, prevScaleY);
+  }
+
+  try {
+    extractedCanvas = await renderer.extract.canvas(rt);
+  } finally {
+    rt.destroy(true);
+  }
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = outW;
+  outCanvas.height = outH;
+  const ctx = outCanvas.getContext('2d');
+  ctx.fillStyle = scene.backgroundColor || '#111111';
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.drawImage(extractedCanvas, 0, 0, outW, outH);
+
+  if (payload.show_token_labels !== false) {
+    drawTokenLabels(
+      ctx,
+      scene,
+      outW,
+      outH,
+      cropX,
+      cropY,
+      cropW,
+      cropH,
+      scale,
+      gridSize,
+    );
+  }
+
+  if (payload.show_coordinates !== false) {
+    drawCoordinateOverlay(
+      ctx,
+      outW,
+      outH,
+      cropX,
+      cropY,
+      cropW,
+      cropH,
+      scale,
+      gridSize,
+    );
+  }
+
+  const dataUrl = outCanvas.toDataURL(mimeType, quality);
+  const parsed = parseDataUrl(dataUrl, mimeType);
+
+  return {
+    sceneId: scene.id,
+    sceneName: scene.name,
+    mode,
+    mimeType: parsed.mimeType,
+    imageBase64: parsed.base64,
+    imageWidth: outW,
+    imageHeight: outH,
+    scale: Number(scale.toFixed(4)),
+    bounds: {
+      x: Math.round(cropX),
+      y: Math.round(cropY),
+      width: Math.round(cropW),
+      height: Math.round(cropH),
+    },
+    gridSize,
+    gridDistance: scene.grid?.distance ?? 5,
+    gridUnits: scene.grid?.units ?? 'ft',
+    darkness: scene.environment?.darknessLevel ?? scene.darkness ?? 0,
+    tokensVisible: scene.tokens?.size ?? 0,
+    coordinateOverlay: payload.show_coordinates !== false,
+    tokenLabels: payload.show_token_labels !== false,
+  };
+}
+
+registerTool('capture_scene_snapshot', captureSceneSnapshot);

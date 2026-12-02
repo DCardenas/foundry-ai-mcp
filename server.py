@@ -16,6 +16,7 @@ import uvicorn
 from aiohttp import web
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import CallToolResult, ImageContent, TextContent
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 
@@ -1096,6 +1097,140 @@ async def delete_scene(
             "allow_active": allow_active,
         },
         timeout=25.0,
+    )
+
+
+SNAPSHOT_TTL_SECONDS = 900
+SNAPSHOT_MAX_ITEMS = 25
+SNAPSHOT_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _store_snapshot(raw_bytes: bytes, mime_type: str) -> str:
+    """Cache snapshot bytes in memory with a 15-minute TTL and return its public URL."""
+    now = time.time()
+    expired = [k for k, v in SNAPSHOT_CACHE.items() if v["expires_at"] <= now]
+    for k in expired:
+        SNAPSHOT_CACHE.pop(k, None)
+
+    while len(SNAPSHOT_CACHE) >= SNAPSHOT_MAX_ITEMS:
+        oldest_key = min(SNAPSHOT_CACHE, key=lambda k: SNAPSHOT_CACHE[k]["created_at"])
+        SNAPSHOT_CACHE.pop(oldest_key, None)
+
+    ext = "png" if "png" in mime_type else "webp" if "webp" in mime_type else "jpg"
+    filename = f"{secrets.token_urlsafe(24)}.{ext}"
+    SNAPSHOT_CACHE[filename] = {
+        "bytes": raw_bytes,
+        "mime_type": mime_type,
+        "created_at": now,
+        "expires_at": now + SNAPSHOT_TTL_SECONDS,
+    }
+    return f"{PUBLIC_BASE_URL}/snapshots/{filename}"
+
+
+@mcp.tool()
+async def capture_scene_snapshot(
+    scene_name_or_id: str = "",
+    mode: str = "scene",
+    focus_token: str = "",
+    x: int | None = None,
+    y: int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    max_dimension: int = 1280,
+    image_format: str = "jpeg",
+    show_coordinates: bool = True,
+    show_token_labels: bool = True,
+    include_padding: bool = False,
+    switch_view: bool = True,
+) -> CallToolResult:
+    """Capture a live visual snapshot of a Foundry VTT scene (map, walls/lighting, drawings, tiles, and tokens) and return both native MCP ImageContent and a shareable Markdown preview URL.
+    - scene_name_or_id: Scene ID or name (defaults to the active/viewed scene when empty).
+    - mode: 'scene' (full map area, default), 'viewport' (current GM camera zoom/pan), or 'region' (cropped box).
+    - focus_token: Optional token name or ID to center a zoomed tactical crop around.
+    - x / y / width / height: Optional explicit Foundry world-pixel rectangle for 'region' mode.
+    - max_dimension: Maximum output image width/height in pixels (256–2048, default 1280).
+    - image_format: 'jpeg' (default, compact & universally supported), 'webp', or 'png'.
+    - show_coordinates: Draws Foundry (x, y) pixel ruler ticks along the top/left edges for accurate placement of walls, lights, and tokens.
+    - show_token_labels: Draws readable disposition-colored nameplates under visible tokens.
+    - include_padding: In 'scene' mode, include Foundry's outer canvas padding border if True.
+    - switch_view: If True and `scene_name_or_id` isn't currently viewed by the GM, switches the GM view to render it live.
+    Tip: Include the returned `markdownImage` (`![...](snapshotUrl)`) in your reply whenever the user wants to see the scene in chat.
+    """
+    payload: dict[str, Any] = {
+        "query": scene_name_or_id,
+        "mode": mode,
+        "focus_token": focus_token,
+        "max_dimension": max_dimension,
+        "format": image_format,
+        "show_coordinates": show_coordinates,
+        "show_token_labels": show_token_labels,
+        "include_padding": include_padding,
+        "switch_view": switch_view,
+    }
+    if x is not None:
+        payload["x"] = x
+    if y is not None:
+        payload["y"] = y
+    if width is not None:
+        payload["width"] = width
+    if height is not None:
+        payload["height"] = height
+
+    res = await execute_in_foundry("capture_scene_snapshot", payload, timeout=35.0)
+    if not isinstance(res, dict) or res.get("error"):
+        err_msg = res.get("error") if isinstance(res, dict) else "Unexpected bridge response"
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps({"error": err_msg}))],
+            isError=True,
+        )
+
+    image_b64 = str(res.pop("imageBase64", "") or "")
+    mime_type = str(res.get("mimeType") or "image/jpeg")
+    if not image_b64:
+        return CallToolResult(
+            content=[
+                TextContent(
+                    type="text",
+                    text=json.dumps({"error": "Foundry returned an empty snapshot image."}),
+                )
+            ],
+            isError=True,
+        )
+
+    try:
+        raw_bytes = base64.b64decode(image_b64)
+        snapshot_url = _store_snapshot(raw_bytes, mime_type)
+        scene_label = res.get("sceneName") or "Scene"
+        res["snapshotUrl"] = snapshot_url
+        res["markdownImage"] = f"![{scene_label} Snapshot]({snapshot_url})"
+        res["expiresInSeconds"] = SNAPSHOT_TTL_SECONDS
+    except Exception:
+        pass
+
+    return CallToolResult(
+        content=[
+            TextContent(type="text", text=json.dumps(res)),
+            ImageContent(type="image", data=image_b64, mimeType=mime_type),
+        ]
+    )
+
+
+@mcp.custom_route("/snapshots/{filename}", methods=["GET"])
+async def serve_snapshot(request: Request) -> Response:
+    filename = request.path_params.get("filename", "")
+    entry = SNAPSHOT_CACHE.get(filename)
+    now = time.time()
+    if not entry or entry["expires_at"] <= now:
+        SNAPSHOT_CACHE.pop(filename, None)
+        return JSONResponse({"error": "Snapshot not found or expired."}, status_code=404)
+
+    return Response(
+        content=entry["bytes"],
+        media_type=entry["mime_type"],
+        headers={
+            "Cache-Control": f"private, max-age={SNAPSHOT_TTL_SECONDS}",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

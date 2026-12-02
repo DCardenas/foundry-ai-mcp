@@ -1,3 +1,4 @@
+import './capture_scene_snapshot.js';
 import './create_scene.js';
 import './delete_scene.js';
 import './get_active_scene.js';

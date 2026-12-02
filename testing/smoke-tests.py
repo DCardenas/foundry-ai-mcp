@@ -242,6 +242,7 @@ def main() -> int:
         ("list_scenes", {"folder_name": "", "navigation_only": False}),
         ("get_active_scene", {}),
         ("get_scene_details", {"scene_name_or_id": ""}),
+        ("capture_scene_snapshot", {"scene_name_or_id": "", "max_dimension": 640, "switch_view": False}),
         ("get_combat_tracker", {}),
         ("list_actors", {"actor_type": ""}),
         ("get_actor_details", {"actor_name_or_id": "Vinny"}),
