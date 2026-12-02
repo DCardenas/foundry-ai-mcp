@@ -169,20 +169,239 @@ export function normalizeCompendiumOwnership(rawOwnership, baseOwnership = {}) {
   return merged;
 }
 
-export function serializeCompendiumPack(pack) {
-  return {
+export function serializeCompendiumPack(pack, options = {}) {
+  const out = {
     packId: pack.collection,
-    name: pack.metadata?.name ?? null,
     label: pack.metadata?.label ?? pack.title ?? null,
     documentType: pack.documentName,
     packageType: pack.metadata?.packageType ?? null,
-    packageName: pack.metadata?.packageName ?? null,
-    system: pack.metadata?.system ?? null,
     locked: Boolean(pack.locked),
-    folder: pack.folder?.name ?? null,
-    folderId: pack.folder?.id ?? null,
-    ownership: pack.ownership ?? pack.metadata?.ownership ?? null,
   };
+  if (pack.folder?.name) out.folder = pack.folder.name;
+  if (options.includeOwnership) {
+    const own = pack.ownership ?? pack.metadata?.ownership;
+    if (own) out.ownership = own;
+  }
+  return out;
+}
+
+export function stripHtmlToText(rawHtml) {
+  if (!rawHtml || typeof rawHtml !== 'string') return '';
+  return rawHtml
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/@UUID\[[^\]]+\]\{([^}]+)\}/g, '$1')
+    .replace(/@[A-Za-z]+\[([^\]]+)\](?:\{([^}]+)\})?/g, (_, inner, label) => label || inner)
+    .replace(/<li[^>]*>/gi, '\n- ')
+    .replace(/<\/(p|div|h[1-6]|li|tr|blockquote|section|article)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function serializeHp(hp) {
+  if (!hp || typeof hp !== 'object') return null;
+  if (hp.value === undefined && hp.max === undefined) return null;
+  const out = {
+    value: hp.value ?? 0,
+    max: hp.max ?? 0,
+  };
+  if (hp.temp) out.temp = hp.temp;
+  return out;
+}
+
+export function serializeAc(ac) {
+  if (!ac || typeof ac !== 'object') return null;
+  const val = ac.value ?? ac.flat;
+  return val !== undefined && val !== null ? val : null;
+}
+
+export function serializeCurrency(currency) {
+  if (!currency || typeof currency !== 'object') return null;
+  const out = {};
+  for (const denom of ['pp', 'gp', 'ep', 'sp', 'cp']) {
+    const amt = Number(currency[denom] || 0);
+    if (amt !== 0) out[denom] = amt;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function setOrArrayValues(val) {
+  if (!val) return [];
+  if (val instanceof Set || Array.isArray(val)) return Array.from(val).filter(Boolean);
+  return [];
+}
+
+export function serializeActorStatblock(actor, includeSet = new Set()) {
+  const sys = actor.system || {};
+  const out = {
+    id: actor.id,
+    name: actor.name,
+    type: actor.type,
+  };
+  if (actor.folder?.name) out.folder = actor.folder.name;
+
+  if (actor.type === 'faction') {
+    if (sys.identifier) out.identifier = sys.identifier;
+    if (sys.type?.value) out.kind = sys.type.value;
+    if (sys.description?.summary) out.summary = stripHtmlToText(sys.description.summary);
+    const flagData = actor.flags?.['faction-standing'] || {};
+    const ranksObj = sys.ranks || {};
+    const flagRanks = flagData.ranks || {};
+    out.ranks = Object.entries(ranksObj).map(([id, r]) => {
+      const entry = { name: r.name, minScore: r.renown ?? 0 };
+      if (flagRanks[id]?.description) entry.description = stripHtmlToText(flagRanks[id].description);
+      return entry;
+    });
+    out.membersCount = Array.isArray(sys.members) ? sys.members.length : 0;
+    if (includeSet.has('biography') && sys.description?.full) {
+      out.biography = stripHtmlToText(sys.description.full);
+    }
+    if (includeSet.has('raw_system')) out.system = actor.system;
+    return out;
+  }
+
+  const hp = serializeHp(sys.attributes?.hp);
+  if (hp) out.hp = hp;
+  const ac = serializeAc(sys.attributes?.ac);
+  if (ac !== null) out.ac = ac;
+
+  if (sys.details?.cr !== undefined && sys.details?.cr !== null) {
+    out.cr = sys.details.cr;
+  }
+  if (sys.details?.level !== undefined && sys.details?.level !== null) {
+    out.level = sys.details.level;
+  }
+  if (sys.details?.type?.value) out.creatureType = sys.details.type.value;
+  if (sys.attributes?.prof !== undefined && sys.attributes?.prof !== null) {
+    out.prof = sys.attributes.prof;
+  }
+  const initVal = sys.attributes?.init?.total ?? sys.attributes?.init?.mod;
+  if (initVal !== undefined && initVal !== null) out.init = initVal;
+
+  if (sys.attributes?.movement && typeof sys.attributes.movement === 'object') {
+    const mv = {};
+    for (const k of ['walk', 'fly', 'swim', 'climb', 'burrow']) {
+      const dist = Number(sys.attributes.movement[k] || 0);
+      if (dist > 0) mv[k] = dist;
+    }
+    if (sys.attributes.movement.hover) mv.hover = true;
+    if (Object.keys(mv).length > 0) out.movement = mv;
+  }
+
+  if (sys.abilities && typeof sys.abilities === 'object') {
+    const abilities = {};
+    const proficientSaves = [];
+    for (const [abKey, abObj] of Object.entries(sys.abilities)) {
+      if (abObj && typeof abObj === 'object' && abObj.value !== undefined) {
+        abilities[abKey] = abObj.value;
+        if (Number(abObj.proficient || 0) > 0) proficientSaves.push(abKey);
+      }
+    }
+    if (Object.keys(abilities).length > 0) out.abilities = abilities;
+    if (proficientSaves.length > 0) out.proficientSaves = proficientSaves;
+  }
+
+  if (sys.skills && typeof sys.skills === 'object') {
+    const skills = {};
+    for (const [skKey, skObj] of Object.entries(sys.skills)) {
+      if (skObj && Number(skObj.proficient || 0) > 0) {
+        skills[skKey] = skObj.total ?? skObj.mod ?? 0;
+      }
+    }
+    if (Object.keys(skills).length > 0) out.proficientSkills = skills;
+  }
+
+  if (sys.attributes?.senses && typeof sys.attributes.senses === 'object') {
+    const senses = {};
+    for (const k of ['darkvision', 'blindsight', 'tremorsense', 'truesight']) {
+      const dist = Number(sys.attributes.senses[k] || 0);
+      if (dist > 0) senses[k] = dist;
+    }
+    if (Object.keys(senses).length > 0) out.senses = senses;
+  }
+
+  const traits = {};
+  const dr = setOrArrayValues(sys.traits?.dr?.value);
+  const di = setOrArrayValues(sys.traits?.di?.value);
+  const dv = setOrArrayValues(sys.traits?.dv?.value);
+  const ci = setOrArrayValues(sys.traits?.ci?.value);
+  const langs = setOrArrayValues(sys.traits?.languages?.value);
+  if (dr.length > 0) traits.resistances = dr;
+  if (di.length > 0) traits.immunities = di;
+  if (dv.length > 0) traits.vulnerabilities = dv;
+  if (ci.length > 0) traits.conditionImmunities = ci;
+  if (langs.length > 0) traits.languages = langs;
+  if (Object.keys(traits).length > 0) out.traits = traits;
+
+  if (sys.spells && typeof sys.spells === 'object') {
+    const slots = {};
+    for (const [spKey, spObj] of Object.entries(sys.spells)) {
+      const maxSlots = Number(spObj?.max || 0);
+      if (maxSlots > 0) {
+        slots[spKey] = `${spObj.value ?? maxSlots}/${maxSlots}`;
+      }
+    }
+    if (Object.keys(slots).length > 0) {
+      out.spellcasting = {
+        ability: sys.attributes?.spellcasting || null,
+        dc: sys.attributes?.spelldc ?? null,
+        slots,
+      };
+    }
+  }
+
+  const currency = serializeCurrency(sys.currency);
+  if (currency) out.currency = currency;
+
+  const includeItemDetails = includeSet.has('items_detail');
+  out.items = (actor.items ?? []).map((i) => {
+    const isys = i.system || {};
+    const entry = {
+      id: i.id,
+      name: i.name,
+      type: i.type,
+    };
+    if (isys.quantity !== undefined && isys.quantity !== 1) entry.quantity = isys.quantity;
+    if (isys.equipped) entry.equipped = true;
+    if (isys.attuned === true || isys.attuned === 2) entry.attuned = true;
+    if (isys.preparation?.prepared || isys.prepared) entry.prepared = true;
+    if (i.type === 'spell' && isys.level !== undefined) entry.level = isys.level;
+
+    if (includeItemDetails) {
+      const baseDmg = isys.damage?.base;
+      if (baseDmg && baseDmg.number && baseDmg.denomination) {
+        const bonus = baseDmg.bonus ? (String(baseDmg.bonus).startsWith('-') ? baseDmg.bonus : `+${baseDmg.bonus}`) : '';
+        entry.damage = `${baseDmg.number}d${baseDmg.denomination}${bonus}`;
+      }
+      if (isys.range?.value) {
+        entry.range = isys.range.long
+          ? `${isys.range.value}/${isys.range.long} ${isys.range.units || 'ft'}`
+          : `${isys.range.value} ${isys.range.units || 'ft'}`;
+      }
+      const desc = stripHtmlToText(isys.description?.value || '');
+      if (desc) entry.description = desc.length > 240 ? `${desc.slice(0, 240)}...` : desc;
+    }
+    return entry;
+  });
+
+  if (includeSet.has('biography')) {
+    const bio = stripHtmlToText(sys.details?.biography?.value || '');
+    if (bio) out.biography = bio;
+  }
+  if (includeSet.has('raw_system')) {
+    out.system = actor.system;
+  }
+
+  return out;
 }
 
 export function findActor(game, query) {
@@ -720,21 +939,133 @@ export async function refreshSceneThumbnail(scene) {
   } catch (_) {}
 }
 
+export function serializeSceneToken(t) {
+  const out = {
+    id: t.id,
+    name: t.name,
+    x: t.x,
+    y: t.y,
+  };
+  if (t.actorId) out.actorId = t.actorId;
+  if (t.elevation) out.elevation = t.elevation;
+  if (t.width && t.width !== 1) out.width = t.width;
+  if (t.height && t.height !== 1) out.height = t.height;
+  if (t.rotation) out.rotation = t.rotation;
+  if (t.hidden) out.hidden = true;
+  if (t.disposition !== undefined && t.disposition !== 0) {
+    out.disposition = t.disposition;
+  }
+  return out;
+}
+
+export function serializeSceneWall(w) {
+  const out = {
+    id: w.id,
+    c: Array.from(w.c || []),
+  };
+  if (w.door) {
+    out.door = w.door;
+    if (w.ds) out.ds = w.ds;
+  }
+  if (w.dir) out.dir = w.dir;
+  if (w.move !== undefined && w.move !== 20) out.move = w.move;
+  if (w.light !== undefined && w.light !== 20) out.light = w.light;
+  if (w.sight !== undefined && w.sight !== 20) out.sight = w.sight;
+  if (w.sound !== undefined && w.sound !== 20) out.sound = w.sound;
+  return out;
+}
+
+export function serializeSceneLight(l) {
+  const out = {
+    id: l.id,
+    x: l.x,
+    y: l.y,
+    bright: l.config?.bright ?? 0,
+    dim: l.config?.dim ?? 0,
+  };
+  if (l.elevation) out.elevation = l.elevation;
+  if (l.rotation) out.rotation = l.rotation;
+  if (l.walls === false) out.walls = false;
+  if (l.vision) out.vision = true;
+  if (l.hidden) out.hidden = true;
+  if (l.config?.angle !== undefined && l.config.angle !== 360) {
+    out.angle = l.config.angle;
+  }
+  if (l.config?.color) out.color = l.config.color;
+  if (l.config?.negative) out.negative = true;
+  if (l.config?.animation?.type) out.animation = l.config.animation.type;
+  return out;
+}
+
+export function serializeSceneNote(n) {
+  const out = {
+    id: n.id,
+    x: n.x,
+    y: n.y,
+  };
+  if (n.entryId) out.entryId = n.entryId;
+  if (n.entry?.name) out.journalName = n.entry.name;
+  if (n.pageId) out.pageId = n.pageId;
+  const label = n.text || n.label || '';
+  if (label) out.text = label;
+  if (n.global) out.global = true;
+  return out;
+}
+
+export function serializeSceneDrawing(d) {
+  const out = {
+    id: d.id,
+    x: d.x,
+    y: d.y,
+    shapeType: d.shape?.type ?? 'r',
+    width: d.shape?.width ?? 0,
+    height: d.shape?.height ?? 0,
+  };
+  if (d.text) out.text = d.text;
+  if (d.strokeColor) out.strokeColor = d.strokeColor;
+  if (d.fillColor) out.fillColor = d.fillColor;
+  if (d.hidden) out.hidden = true;
+  return out;
+}
+
+export function serializeSceneTile(t) {
+  const out = {
+    id: t.id,
+    x: t.x,
+    y: t.y,
+    width: t.width,
+    height: t.height,
+  };
+  if (t.texture?.src) out.src = t.texture.src;
+  if (t.elevation) out.elevation = t.elevation;
+  if (t.rotation) out.rotation = t.rotation;
+  if (t.hidden) out.hidden = true;
+  return out;
+}
+
 export function serializeSceneSummary(scene) {
   const gridTypeNum = scene.grid?.type ?? 1;
-  return {
+  const rawCounts = {
+    tokens: scene.tokens?.size ?? 0,
+    walls: scene.walls?.size ?? 0,
+    lights: scene.lights?.size ?? 0,
+    notes: scene.notes?.size ?? 0,
+    drawings: scene.drawings?.size ?? 0,
+    tiles: scene.tiles?.size ?? 0,
+    sounds: scene.sounds?.size ?? 0,
+  };
+  const counts = {};
+  for (const [k, v] of Object.entries(rawCounts)) {
+    if (v > 0) counts[k] = v;
+  }
+
+  const out = {
     id: scene.id,
     name: scene.name,
     active: Boolean(scene.active),
     navigation: Boolean(scene.navigation),
-    navName: scene.navName || null,
-    folder: scene.folder?.name ?? null,
-    folderId: scene.folder?.id ?? null,
     width: scene.width,
     height: scene.height,
-    padding: scene.padding ?? 0,
-    backgroundSrc: scene.background?.src ?? null,
-    backgroundColor: scene.backgroundColor ?? null,
     gridType: GRID_TYPE_NAMES[gridTypeNum] ?? String(gridTypeNum),
     gridSize: scene.grid?.size ?? 100,
     gridDistance: scene.grid?.distance ?? 5,
@@ -745,152 +1076,51 @@ export function serializeSceneSummary(scene) {
       scene.environment?.globalLight?.enabled ?? scene.globalLight,
     ),
     darkness: scene.environment?.darknessLevel ?? scene.darkness ?? 0,
-    counts: {
-      tokens: scene.tokens?.size ?? 0,
-      walls: scene.walls?.size ?? 0,
-      lights: scene.lights?.size ?? 0,
-      notes: scene.notes?.size ?? 0,
-      drawings: scene.drawings?.size ?? 0,
-      tiles: scene.tiles?.size ?? 0,
-      sounds: scene.sounds?.size ?? 0,
-    },
+    counts,
   };
+  if (scene.navName) out.navName = scene.navName;
+  if (scene.folder?.name) out.folder = scene.folder.name;
+  if (scene.padding) out.padding = scene.padding;
+  if (scene.background?.src) out.backgroundSrc = scene.background.src;
+  return out;
 }
 
-export function serializeSceneDetails(scene) {
+export function serializeSceneDetails(scene, includeSet = null) {
   const summary = serializeSceneSummary(scene);
-  return {
+  const wantAll = !includeSet || includeSet.has('all');
+  const out = {
     ...summary,
-    background: {
-      src: scene.background?.src ?? null,
-      offsetX: scene.background?.offsetX ?? 0,
-      offsetY: scene.background?.offsetY ?? 0,
-      scaleX: scene.background?.scaleX ?? 1,
-      scaleY: scene.background?.scaleY ?? 1,
-      rotation: scene.background?.rotation ?? 0,
-    },
-    foreground: scene.foreground ?? null,
-    foregroundElevation: scene.foregroundElevation ?? null,
-    initial: scene.initial
-      ? {
-          x: scene.initial.x ?? null,
-          y: scene.initial.y ?? null,
-          scale: scene.initial.scale ?? null,
-        }
-      : null,
-    grid: {
-      type: scene.grid?.type ?? 1,
-      typeName: summary.gridType,
-      size: scene.grid?.size ?? 100,
-      distance: scene.grid?.distance ?? 5,
-      units: scene.grid?.units ?? 'ft',
-      color: scene.grid?.color ?? '#000000',
-      alpha: scene.grid?.alpha ?? 0.2,
-      thickness: scene.grid?.thickness ?? 1,
-      style: scene.grid?.style ?? 'solidLines',
-    },
-    environment: {
-      darknessLevel: scene.environment?.darknessLevel ?? scene.darkness ?? 0,
-      darknessLock: Boolean(scene.environment?.darknessLock ?? scene.darknessLock),
-      globalLight: {
-        enabled: Boolean(
-          scene.environment?.globalLight?.enabled ?? scene.globalLight,
-        ),
-        alpha: scene.environment?.globalLight?.alpha ?? 0.5,
-        bright: Boolean(scene.environment?.globalLight?.bright),
-        darknessMin: scene.environment?.globalLight?.darkness?.min ?? 0,
-        darknessMax: scene.environment?.globalLight?.darkness?.max ?? 1,
-      },
-      cycle: Boolean(scene.environment?.cycle ?? true),
-    },
-    playlistId: scene.playlist?.id ?? scene.playlist ?? null,
-    playlistName: scene.playlist?.name ?? null,
-    journalId: scene.journal?.id ?? scene.journal ?? null,
-    journalName: scene.journal?.name ?? null,
-    weather: scene.weather || null,
-    tokens: (scene.tokens ?? []).map((t) => ({
-      id: t.id,
-      name: t.name,
-      actorId: t.actorId ?? null,
-      x: t.x,
-      y: t.y,
-      elevation: t.elevation ?? 0,
-      width: t.width ?? 1,
-      height: t.height ?? 1,
-      rotation: t.rotation ?? 0,
-      hidden: Boolean(t.hidden),
-      disposition: t.disposition ?? 0,
-    })),
-    walls: (scene.walls ?? []).map((w) => ({
-      id: w.id,
-      c: Array.from(w.c || []),
-      move: w.move,
-      light: w.light,
-      sight: w.sight,
-      sound: w.sound,
-      dir: w.dir,
-      door: w.door,
-      ds: w.ds,
-    })),
-    lights: (scene.lights ?? []).map((l) => ({
-      id: l.id,
-      x: l.x,
-      y: l.y,
-      elevation: l.elevation ?? 0,
-      rotation: l.rotation ?? 0,
-      walls: Boolean(l.walls),
-      vision: Boolean(l.vision),
-      hidden: Boolean(l.hidden),
-      config: {
-        dim: l.config?.dim ?? 0,
-        bright: l.config?.bright ?? 0,
-        angle: l.config?.angle ?? 360,
-        color: l.config?.color ?? null,
-        alpha: l.config?.alpha ?? 0.5,
-        negative: Boolean(l.config?.negative),
-        animation: l.config?.animation
-          ? {
-              type: l.config.animation.type ?? null,
-              speed: l.config.animation.speed ?? 5,
-              intensity: l.config.animation.intensity ?? 5,
-            }
-          : null,
-      },
-    })),
-    notes: (scene.notes ?? []).map((n) => ({
-      id: n.id,
-      entryId: n.entryId ?? null,
-      journalName: n.entry?.name ?? null,
-      pageId: n.pageId ?? null,
-      x: n.x,
-      y: n.y,
-      text: n.text || n.label || '',
-      iconSize: n.iconSize ?? 40,
-      icon: n.texture?.src ?? null,
-      global: Boolean(n.global),
-    })),
-    drawings: (scene.drawings ?? []).map((d) => ({
-      id: d.id,
-      x: d.x,
-      y: d.y,
-      shapeType: d.shape?.type ?? 'r',
-      width: d.shape?.width ?? 0,
-      height: d.shape?.height ?? 0,
-      text: d.text || '',
-      strokeColor: d.strokeColor ?? null,
-      fillColor: d.fillColor ?? null,
-      hidden: Boolean(d.hidden),
-    })),
-    tiles: (scene.tiles ?? []).map((t) => ({
-      id: t.id,
-      x: t.x,
-      y: t.y,
-      width: t.width,
-      height: t.height,
-      elevation: t.elevation ?? 0,
-      rotation: t.rotation ?? 0,
-      hidden: Boolean(t.hidden),
-      src: t.texture?.src ?? null,
-    })),
   };
+
+  if (wantAll) {
+    const bgOffsetX = scene.background?.offsetX ?? 0;
+    const bgOffsetY = scene.background?.offsetY ?? 0;
+    if (bgOffsetX || bgOffsetY) {
+      out.backgroundOffset = { x: bgOffsetX, y: bgOffsetY };
+    }
+    if (scene.playlist?.name) out.playlistName = scene.playlist.name;
+    if (scene.journal?.name) out.journalName = scene.journal.name;
+    if (scene.weather) out.weather = scene.weather;
+  }
+
+  if (wantAll || includeSet.has('tokens')) {
+    out.tokens = (scene.tokens ?? []).map(serializeSceneToken);
+  }
+  if (wantAll || includeSet.has('walls')) {
+    out.walls = (scene.walls ?? []).map(serializeSceneWall);
+  }
+  if (wantAll || includeSet.has('lights')) {
+    out.lights = (scene.lights ?? []).map(serializeSceneLight);
+  }
+  if (wantAll || includeSet.has('notes')) {
+    out.notes = (scene.notes ?? []).map(serializeSceneNote);
+  }
+  if (wantAll || includeSet.has('drawings')) {
+    out.drawings = (scene.drawings ?? []).map(serializeSceneDrawing);
+  }
+  if (wantAll || includeSet.has('tiles')) {
+    out.tiles = (scene.tiles ?? []).map(serializeSceneTile);
+  }
+
+  return out;
 }

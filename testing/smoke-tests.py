@@ -240,16 +240,16 @@ def main() -> int:
     # Read-only / inspection tools (safe to run repeatedly)
     read_calls: list[tuple[str, dict[str, Any]]] = [
         ("list_scenes", {"folder_name": "", "navigation_only": False}),
-        ("get_scene", {"scene_name_or_id": "", "include_elements": False}),
-        ("get_scene", {"scene_name_or_id": "", "include_elements": True}),
+        ("get_scene", {"scene_name_or_id": ""}),
+        ("get_scene", {"scene_name_or_id": "", "include": ["walls", "lights"]}),
         ("capture_scene_snapshot", {"scene_name_or_id": "", "options": {"max_dimension": 640, "switch_view": False}}),
         ("get_combat_tracker", {}),
-        ("list_actors", {"actor_type": ""}),
+        ("list_actors", {"actor_type": "", "limit": 20}),
         ("get_actor_details", {"actor_name_or_id": "Vinny"}),
         ("list_compendiums", {"document_type": "", "package_type": ""}),
         ("search_compendium", {"query": "Goblin", "document_type": "Actor", "limit": 5}),
-        ("list_journals", {}),
-        ("read_journal", {"journal_name_or_id": ""}),
+        ("list_journals", {"include_pages": False}),
+        ("read_journal", {"journal_name_or_id": "", "max_chars": 2000}),
     ]
 
     for tool_name, tool_args in read_calls:
@@ -282,7 +282,7 @@ def main() -> int:
             ("create_scene", {"name": "MCP Smoke Scene", "width": 2000, "height": 1500, "grid": {"type": "square", "size": 100}, "lighting": {"darkness": 0.25}, "options": {"activate": False}, "elements": {"walls": [{"c": [200, 200, 800, 200], "preset": "wall"}], "lights": [{"x": 500, "y": 500, "bright": 20, "dim": 40, "color": "#ff9933", "animation_type": "torch"}]}}),
             ("update_scene", {"scene_name_or_id": "MCP Smoke Scene", "grid": {"distance": 10, "units": "ft"}, "lighting": {"darkness": 0.5}, "options": {"activate": False, "stop_all_playlists": False}}),
             ("update_scene_elements", {"scene_name_or_id": "MCP Smoke Scene", "add": {"walls": [{"c": [800, 200, 1000, 200], "preset": "door"}], "drawings": [{"x": 300, "y": 300, "width": 200, "height": 80, "text": "1A. Entry"}]}}),
-            ("get_scene", {"scene_name_or_id": "MCP Smoke Scene", "include_elements": True}),
+            ("get_scene", {"scene_name_or_id": "MCP Smoke Scene", "include": ["walls", "drawings"]}),
             ("delete_scene", {"scene_name_or_id": "MCP Smoke Scene", "allow_active": False}),
         ]
         for tool_name, tool_args in mutation_calls:

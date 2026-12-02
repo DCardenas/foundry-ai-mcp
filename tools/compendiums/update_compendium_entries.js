@@ -404,17 +404,18 @@ async function updateCompendiumEntries(game, payload = {}) {
   }
 
   const finalIndex = await pack.getIndex();
-  return {
+  const out = {
     packId: pack.collection,
     packLabel: pack.metadata?.label ?? pack.title ?? null,
     documentType: docType,
-    addedDocuments,
-    exportedDocuments,
-    updatedDocuments,
-    removedDocuments,
-    notFound,
     totalDocumentsCount: finalIndex?.size ?? finalIndex?.length ?? 0,
   };
+  if (addedDocuments.length > 0) out.addedDocuments = addedDocuments;
+  if (exportedDocuments.length > 0) out.exportedDocuments = exportedDocuments;
+  if (updatedDocuments.length > 0) out.updatedDocuments = updatedDocuments;
+  if (removedDocuments.length > 0) out.removedDocuments = removedDocuments;
+  if (notFound.length > 0) out.notFound = notFound;
+  return out;
 }
 
 registerTool('update_compendium_entries', updateCompendiumEntries);

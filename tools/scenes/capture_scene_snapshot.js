@@ -167,7 +167,7 @@ async function captureSceneSnapshot(game, payload = {}) {
 
   const maxDimension = Math.min(
     2048,
-    Math.max(256, Math.round(Number(payload.max_dimension || 1280))),
+    Math.max(256, Math.round(Number(payload.max_dimension || 1024))),
   );
   const formatKey = String(payload.format || 'jpeg')
     .trim()

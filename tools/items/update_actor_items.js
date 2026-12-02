@@ -226,15 +226,16 @@ async function updateActorItems(game, payload = {}) {
     }));
   }
 
-  return {
+  const out = {
     actorId: actor.id,
     actorName: actor.name,
-    addedItems,
-    updatedItems,
-    removedItems,
-    notFound,
     totalItemsCount: actor.items.size ?? actor.items.length ?? 0,
   };
+  if (addedItems.length > 0) out.addedItems = addedItems;
+  if (updatedItems.length > 0) out.updatedItems = updatedItems;
+  if (removedItems.length > 0) out.removedItems = removedItems;
+  if (notFound.length > 0) out.notFound = notFound;
+  return out;
 }
 
 registerTool('update_actor_items', updateActorItems);

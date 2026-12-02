@@ -101,7 +101,7 @@ async function manageCompendiumPack(game, payload = {}) {
 
     return {
       created: true,
-      ...serializeCompendiumPack(pack),
+      ...serializeCompendiumPack(pack, { includeOwnership: Boolean(normalizedOwnership) }),
     };
   }
 
@@ -168,7 +168,7 @@ async function manageCompendiumPack(game, payload = {}) {
 
     return {
       updated: true,
-      ...serializeCompendiumPack(pack),
+      ...serializeCompendiumPack(pack, { includeOwnership: Boolean(normalizedOwnership) }),
     };
   }
 

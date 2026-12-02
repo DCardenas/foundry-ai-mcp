@@ -1,4 +1,9 @@
-import { findActor } from '../helpers.js';
+import {
+  findActor,
+  serializeAc,
+  serializeCurrency,
+  serializeHp,
+} from '../helpers.js';
 import { registerTool } from '../registry.js';
 
 async function updateActor(game, payload = {}) {
@@ -12,14 +17,18 @@ async function updateActor(game, payload = {}) {
 
   await actor.update(updateData);
 
-  return {
+  const out = {
     id: actor.id,
     name: actor.name,
     type: actor.type,
-    hp: actor.system?.attributes?.hp ?? null,
-    ac: actor.system?.attributes?.ac ?? null,
-    currency: actor.system?.currency ?? null,
   };
+  const hp = serializeHp(actor.system?.attributes?.hp);
+  if (hp) out.hp = hp;
+  const ac = serializeAc(actor.system?.attributes?.ac);
+  if (ac !== null) out.ac = ac;
+  const currency = serializeCurrency(actor.system?.currency);
+  if (currency) out.currency = currency;
+  return out;
 }
 
 registerTool('update_actor', updateActor);

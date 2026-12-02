@@ -1,7 +1,9 @@
 import {
   findScene,
   serializeSceneDetails,
+  serializeSceneNote,
   serializeSceneSummary,
+  serializeSceneToken,
 } from '../helpers.js';
 import { registerTool } from '../registry.js';
 
@@ -19,23 +21,23 @@ function getScene(game, payload = {}) {
     };
   }
 
+  const rawInclude = Array.isArray(payload.include) ? payload.include : null;
   if (payload.include_elements) {
-    return serializeSceneDetails(scene);
+    return serializeSceneDetails(scene, null);
+  }
+  if (rawInclude && rawInclude.length > 0) {
+    const includeSet = new Set(rawInclude.map((v) => String(v).trim().toLowerCase()));
+    return serializeSceneDetails(scene, includeSet);
   }
 
-  return {
+  const out = {
     ...serializeSceneSummary(scene),
-    tokens: (scene.tokens ?? []).map((t) => ({
-      id: t.id,
-      name: t.name,
-      actorId: t.actorId ?? null,
-      x: t.x,
-      y: t.y,
-      elevation: t.elevation ?? 0,
-      hidden: Boolean(t.hidden),
-      disposition: t.disposition ?? 0,
-    })),
+    tokens: (scene.tokens ?? []).map(serializeSceneToken),
   };
+  if ((scene.notes?.size ?? 0) > 0) {
+    out.notes = (scene.notes ?? []).map(serializeSceneNote);
+  }
+  return out;
 }
 
 registerTool('get_scene', getScene);

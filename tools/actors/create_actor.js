@@ -2,6 +2,8 @@ import {
   ensureItemActivities,
   getOrCreateFolder,
   prepareItemDocumentData,
+  serializeAc,
+  serializeHp,
 } from '../helpers.js';
 import { registerTool } from '../registry.js';
 
@@ -23,14 +25,18 @@ async function createActor(game, payload = {}) {
   for (let idx = 0; idx < createdDocs.length; idx++) {
     await ensureItemActivities(createdDocs[idx], rawItems[idx] || {});
   }
-  return {
+
+  const out = {
     id: actor.id,
     name: actor.name,
     type: actor.type,
-    hp: actor.system?.attributes?.hp ?? null,
-    ac: actor.system?.attributes?.ac ?? null,
     itemsCount: actor.items.size,
   };
+  const hp = serializeHp(actor.system?.attributes?.hp);
+  if (hp) out.hp = hp;
+  const ac = serializeAc(actor.system?.attributes?.ac);
+  if (ac !== null) out.ac = ac;
+  return out;
 }
 
 registerTool('create_actor', createActor);

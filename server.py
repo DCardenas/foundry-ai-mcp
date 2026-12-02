@@ -248,10 +248,28 @@ mcp = MCPServer(
 )
 
 
+def prune_payload(val: Any) -> Any:
+    """Recursively strip None and empty-string dict entries to minimize runtime token payloads."""
+    if isinstance(val, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in val.items():
+            if v is None or v == "":
+                continue
+            pv = prune_payload(v)
+            if pv is None or pv == "":
+                continue
+            cleaned[k] = pv
+        return cleaned
+    if isinstance(val, list):
+        return [prune_payload(item) for item in val]
+    return val
+
+
 def to_tool_result(data: Any) -> CallToolResult:
-    """Serialize plain dict responses as compact JSON TextContent without outputSchema bloat."""
+    """Serialize pruned dict responses as compact JSON TextContent without outputSchema bloat."""
+    compact = prune_payload(data)
     return CallToolResult(
-        content=[TextContent(type="text", text=json.dumps(data, separators=(",", ":")))]
+        content=[TextContent(type="text", text=json.dumps(compact, separators=(",", ":")))]
     )
 
 
@@ -327,16 +345,32 @@ async def manage_combat(
 
 
 @mcp.tool()
-async def list_actors(actor_type: str = "") -> CallToolResult:
-    """List world actors, optionally filtered by `actor_type` (e.g. 'character', 'npc', 'faction')."""
-    return to_tool_result(await execute_in_foundry("list_actors", {"type": actor_type}))
+async def list_actors(
+    actor_type: str = "",
+    query: str = "",
+    folder_name: str = "",
+    limit: int = 50,
+) -> CallToolResult:
+    """List world actors (`id`, `name`, `type`, `hp`, `ac`), optionally filtered by `actor_type`, `query`, `folder_name`, and `limit` (1–200)."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "list_actors",
+            {"type": actor_type, "query": query, "folder": folder_name, "limit": limit},
+        )
+    )
 
 
 @mcp.tool()
-async def get_actor_details(actor_name_or_id: str) -> CallToolResult:
-    """Get stats, HP, AC, attributes, and embedded items for an actor by name or ID."""
+async def get_actor_details(
+    actor_name_or_id: str,
+    include: list[Literal["biography", "items_detail", "raw_system"]] | None = None,
+) -> CallToolResult:
+    """Get a projected statblock (HP, AC, abilities, proficient saves/skills, traits, spells, items) for an actor. Pass `include` for `'biography'`, `'items_detail'`, or `'raw_system'`."""
     return to_tool_result(
-        await execute_in_foundry("get_actor_details", {"query": actor_name_or_id})
+        await execute_in_foundry(
+            "get_actor_details",
+            {"query": actor_name_or_id, "include": include or []},
+        )
     )
 
 
@@ -643,16 +677,38 @@ async def import_from_compendium(
 
 
 @mcp.tool()
-async def list_journals() -> CallToolResult:
-    """List world journal entries and their page titles."""
-    return to_tool_result(await execute_in_foundry("list_journals", {}))
+async def list_journals(
+    query: str = "",
+    folder_name: str = "",
+    include_pages: bool = False,
+) -> CallToolResult:
+    """List world journals (`id`, `name`, `pageCount`). Set `include_pages=True` or pass `query` to include page titles and IDs."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "list_journals",
+            {"query": query, "folder": folder_name, "include_pages": include_pages},
+        )
+    )
 
 
 @mcp.tool()
-async def read_journal(journal_name_or_id: str) -> CallToolResult:
-    """Read pages of a journal entry by name or ID."""
+async def read_journal(
+    journal_name_or_id: str,
+    page_name_or_id: str = "",
+    include_html: bool = False,
+    max_chars: int = 8000,
+) -> CallToolResult:
+    """Read plain-text content of a journal (or a single `page_name_or_id`), capped at `max_chars` (`include_html=True` preserves raw HTML)."""
     return to_tool_result(
-        await execute_in_foundry("read_journal", {"query": journal_name_or_id})
+        await execute_in_foundry(
+            "read_journal",
+            {
+                "query": journal_name_or_id,
+                "page_query": page_name_or_id,
+                "include_html": include_html,
+                "max_chars": max_chars,
+            },
+        )
     )
 
 
@@ -763,13 +819,16 @@ async def list_scenes(
 @mcp.tool()
 async def get_scene(
     scene_name_or_id: str = "",
-    include_elements: bool = False,
+    include: list[
+        Literal["tokens", "walls", "lights", "notes", "drawings", "tiles", "all"]
+    ]
+    | None = None,
 ) -> CallToolResult:
-    """Inspect a scene (defaults to the active/viewed scene). Returns summary + tokens by default; set `include_elements=True` to include walls, lights, notes, drawings, and tiles."""
+    """Inspect a scene (active/viewed scene if empty). Returns summary + tokens/notes by default, or specific element arrays via `include` (e.g. `['walls', 'lights']` or `['all']`)."""
     return to_tool_result(
         await execute_in_foundry(
             "get_scene",
-            {"query": scene_name_or_id, "include_elements": include_elements},
+            {"query": scene_name_or_id, "include": include or []},
         )
     )
 
@@ -1022,8 +1081,8 @@ async def capture_scene_snapshot(
     options: dict[str, Any] | None = None,
 ) -> CallToolResult:
     """Capture a visual snapshot of a scene as MCP `ImageContent` plus a shareable `markdownImage` URL.
-    - `region`: `{'x': int, 'y': int, 'width': int, 'height': int}` for `'region'` mode (or set `focus_token`).
-    - `options`: `{'max_dimension': 1280, 'image_format': 'jpeg'|'webp'|'png', 'show_coordinates': True, 'show_token_labels': True, 'include_padding': False, 'switch_view': True}`.
+    - `region`: `{'x': int, 'y': int, 'width': int, 'height': int}` for `'region'` mode (or set `focus_token` for tactical crop).
+    - `options`: `{'max_dimension': 1024, 'image_format': 'jpeg'|'webp'|'png', 'show_coordinates': True, 'show_token_labels': True, 'include_padding': False, 'switch_view': True}`.
     """
     opts = options or {}
     reg = region or {}
@@ -1031,7 +1090,7 @@ async def capture_scene_snapshot(
         "query": scene_name_or_id,
         "mode": mode,
         "focus_token": focus_token,
-        "max_dimension": opts.get("max_dimension", 1280),
+        "max_dimension": opts.get("max_dimension", 1024),
         "format": opts.get("image_format", opts.get("format", "jpeg")),
         "show_coordinates": opts.get("show_coordinates", True),
         "show_token_labels": opts.get("show_token_labels", True),
@@ -1075,7 +1134,7 @@ async def capture_scene_snapshot(
 
     return CallToolResult(
         content=[
-            TextContent(type="text", text=json.dumps(res, separators=(",", ":"))),
+            TextContent(type="text", text=json.dumps(prune_payload(res), separators=(",", ":"))),
             ImageContent(type="image", data=image_b64, mimeType=mime_type),
         ]
     )

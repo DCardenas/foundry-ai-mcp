@@ -388,10 +388,15 @@ async function updateSceneElements(game, payload = {}) {
     return { error: err.message || String(err) };
   }
 
+  const nonZeroChanges = {};
+  for (const [k, v] of Object.entries(summary)) {
+    if (v > 0) nonZeroChanges[k] = v;
+  }
+
   return {
     sceneId: scene.id,
     sceneName: scene.name,
-    changes: summary,
+    changes: nonZeroChanges,
     counts: serializeSceneSummary(scene).counts,
   };
 }
