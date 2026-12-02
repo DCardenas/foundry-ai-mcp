@@ -401,9 +401,13 @@ async def create_item(
 @mcp.tool()
 async def spawn_tokens(
     spawns: list[dict[str, Any]],
+    scene_name_or_id: str = "",
 ) -> dict[str, Any]:
-    """Spawn one or more actor tokens onto the active Foundry VTT scene. Each item in spawns takes {'actor': 'Name or ID', 'count': 1, 'x': 1000, 'y': 1000, 'hidden': False, 'name': 'Optional Custom Label'}."""
-    return await execute_in_foundry("spawn_tokens", {"spawns": spawns})
+    """Spawn one or more actor tokens onto a Foundry VTT scene (defaults to the active scene if scene_name_or_id is empty). Each item in spawns takes {'actor': 'Name or ID', 'count': 1, 'x': 1000, 'y': 1000, 'hidden': False, 'name': 'Optional Custom Label'}."""
+    return await execute_in_foundry(
+        "spawn_tokens",
+        {"spawns": spawns, "scene_query": scene_name_or_id},
+    )
 
 
 @mcp.tool()
@@ -797,6 +801,301 @@ async def upsert_faction_compendium(
             "memberIds": resolved_members,
         },
         timeout=35.0,
+    )
+
+
+async def _resolve_map_image(image_url: str, label_hint: str) -> tuple[str, str, str, str | None]:
+    """Resolve an HTTP(S) battlemap URL or internal Foundry asset path into (base64, path, filename, error)."""
+    source = (image_url or "").strip()
+    if not source:
+        return "", "", "", None
+    if source.lower().startswith(("http://", "https://")):
+        try:
+            b64, ext = await fetch_image_as_base64(source)
+            slug = "".join(c if c.isalnum() else "-" for c in label_hint.lower()).strip("-")
+            filename = f"{slug or 'scene'}-{int(time.time())}.{ext}"
+            return b64, "", filename, None
+        except Exception as exc:
+            return "", "", "", f"Failed to fetch background_url: {exc}"
+    return "", source, "", None
+
+
+@mcp.tool()
+async def list_scenes(
+    folder_name: str = "",
+    navigation_only: bool = False,
+) -> dict[str, Any]:
+    """List all scenes in the Foundry VTT world with dimensions, grid settings, background path, darkness, active state, and embedded element counts.
+    - folder_name: Optional Scenes sidebar folder filter (case-insensitive name or substring).
+    - navigation_only: If True, only returns scenes visible in the top navigation bar.
+    """
+    return await execute_in_foundry(
+        "list_scenes",
+        {
+            "folder": folder_name,
+            "navigation_only": navigation_only,
+        },
+    )
+
+
+@mcp.tool()
+async def get_scene_details(
+    scene_name_or_id: str = "",
+) -> dict[str, Any]:
+    """Get full configuration and embedded canvas elements (walls, doors, lights, tokens, map notes, drawings, and tiles) for a Foundry VTT scene.
+    - scene_name_or_id: Scene ID or name (defaults to the active/viewed scene when empty).
+    """
+    return await execute_in_foundry(
+        "get_scene_details",
+        {"query": scene_name_or_id},
+    )
+
+
+@mcp.tool()
+async def create_scene(
+    name: str,
+    width: int = 0,
+    height: int = 0,
+    background_url: str = "",
+    background_filename: str = "",
+    background_color: str = "#000000",
+    padding: float = 0.25,
+    grid_type: str = "square",
+    grid_size: int = 100,
+    grid_distance: float = 5.0,
+    grid_units: str = "ft",
+    grid_color: str = "#000000",
+    grid_alpha: float = 0.2,
+    background_offset_x: int = 0,
+    background_offset_y: int = 0,
+    token_vision: bool = True,
+    fog_exploration: bool = True,
+    global_light: bool = False,
+    darkness: float = 0.0,
+    navigation: bool = True,
+    activate: bool = False,
+    view: bool = False,
+    folder_name: str = "",
+    playlist_name: str = "",
+    journal_name: str = "",
+    walls: list[dict[str, Any]] | None = None,
+    lights: list[dict[str, Any]] | None = None,
+    notes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Create a brand-new Foundry VTT Scene with optional battlemap upload, grid settings, lighting/vision, and initial walls, lights, and map pins.
+    - name: Display title of the scene.
+    - width / height: Canvas size in pixels. Leave 0 to auto-detect from `background_url` (or default to 4000x3000).
+    - background_url: HTTP(S) image URL (downloaded server-side and uploaded to `data/ai-maps`) or an existing Foundry asset path.
+    - grid_type: 'square' (default), 'gridless', 'hex_odd_r', 'hex_even_r', 'hex_odd_q', or 'hex_even_q'.
+    - grid_size: Pixels per grid square/hex (default 100, minimum 20).
+    - grid_distance / grid_units: Distance per grid space (default 5.0 'ft').
+    - token_vision / fog_exploration / global_light / darkness (0.0–1.0): Vision and lighting rules.
+    - activate: If True, immediately activates this scene for all players; `view=True` previews it for the GM without pulling players.
+    - walls: Optional list of wall dicts, e.g. {'c': [x1, y1, x2, y2], 'preset': 'wall'|'door'|'locked_door'|'secret_door'|'window'|'terrain'|'invisible'|'ethereal'}.
+    - lights: Optional list of ambient light dicts, e.g. {'x': 1000, 'y': 1000, 'bright': 20, 'dim': 40, 'color': '#ff9933', 'animation_type': 'torch'}.
+    - notes: Optional list of map pin dicts, e.g. {'x': 1200, 'y': 800, 'journal': 'Dungeon Key', 'page': 'Room 1', 'label': '1. Entry Hall'}.
+    """
+    b64, bg_path, auto_fname, err = await _resolve_map_image(background_url, name)
+    if err:
+        return {"error": err}
+
+    return await execute_in_foundry(
+        "create_scene",
+        {
+            "name": name,
+            "width": width,
+            "height": height,
+            "background_base64": b64,
+            "background_path": bg_path,
+            "background_filename": background_filename or auto_fname,
+            "background_color": background_color,
+            "padding": padding,
+            "grid_type": grid_type,
+            "grid_size": grid_size,
+            "grid_distance": grid_distance,
+            "grid_units": grid_units,
+            "grid_color": grid_color,
+            "grid_alpha": grid_alpha,
+            "background_offset_x": background_offset_x,
+            "background_offset_y": background_offset_y,
+            "token_vision": token_vision,
+            "fog_exploration": fog_exploration,
+            "global_light": global_light,
+            "darkness": darkness,
+            "navigation": navigation,
+            "activate": activate,
+            "view": view,
+            "folder": folder_name,
+            "playlist_name": playlist_name,
+            "journal_name": journal_name,
+            "walls": walls or [],
+            "lights": lights or [],
+            "notes": notes or [],
+        },
+        timeout=35.0,
+    )
+
+
+@mcp.tool()
+async def update_scene(
+    scene_name_or_id: str = "",
+    new_name: str = "",
+    folder_name: str = "",
+    clear_folder: bool = False,
+    navigation: bool | None = None,
+    nav_name: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    padding: float | None = None,
+    background_url: str = "",
+    background_filename: str = "",
+    clear_background: bool = False,
+    auto_fit_image: bool = False,
+    background_color: str = "",
+    background_offset_x: int | None = None,
+    background_offset_y: int | None = None,
+    grid: dict[str, Any] | None = None,
+    token_vision: bool | None = None,
+    fog_exploration: bool | None = None,
+    reset_fog: bool = False,
+    global_light: bool | None = None,
+    darkness: float | None = None,
+    playlist_name: str = "",
+    journal_name: str = "",
+    activate: bool = False,
+    view: bool = False,
+    updates: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Update an existing Foundry VTT scene's dimensions, battlemap image, grid, lighting, fog, linked playlist/journal, or active status.
+    - scene_name_or_id: Scene ID or name (defaults to the active scene when empty).
+    - background_url: HTTP(S) image URL or internal Foundry asset path; set `clear_background=True` to remove the background image, or `auto_fit_image=True` to resize scene width/height to match the new image.
+    - grid: Optional dict with keys 'type' ('square'|'gridless'|'hex_odd_r'|'hex_even_r'|'hex_odd_q'|'hex_even_q'), 'size' (px), 'distance', 'units', 'color', 'alpha', 'thickness', 'offsetX', 'offsetY'.
+    - reset_fog: If True, resets explored fog of war for all players on this scene.
+    - playlist_name / journal_name: Link an audio playlist or journal entry by name/ID (pass 'none' to unlink).
+    - activate / view: `activate=True` pulls all players onto this scene; `view=True` opens it for the GM only.
+    - updates: Optional raw Foundry dot-path dict for advanced Scene fields (e.g. {'initial.x': 1500, 'initial.y': 1200, 'weather': 'rain'}).
+    """
+    b64, bg_path, auto_fname, err = await _resolve_map_image(
+        background_url, new_name or scene_name_or_id or "scene"
+    )
+    if err:
+        return {"error": err}
+
+    return await execute_in_foundry(
+        "update_scene",
+        {
+            "query": scene_name_or_id,
+            "new_name": new_name,
+            "folder": folder_name,
+            "clear_folder": clear_folder,
+            "navigation": navigation,
+            "nav_name": nav_name,
+            "width": width,
+            "height": height,
+            "padding": padding,
+            "background_base64": b64,
+            "background_path": bg_path,
+            "background_filename": background_filename or auto_fname,
+            "clear_background": clear_background,
+            "auto_fit_image": auto_fit_image,
+            "background_color": background_color,
+            "background_offset_x": background_offset_x,
+            "background_offset_y": background_offset_y,
+            "grid": grid or {},
+            "token_vision": token_vision,
+            "fog_exploration": fog_exploration,
+            "reset_fog": reset_fog,
+            "global_light": global_light,
+            "darkness": darkness,
+            "playlist_name": playlist_name,
+            "journal_name": journal_name,
+            "activate": activate,
+            "view": view,
+            "updates": updates or {},
+        },
+        timeout=35.0,
+    )
+
+
+@mcp.tool()
+async def update_scene_elements(
+    scene_name_or_id: str = "",
+    walls_to_add: list[dict[str, Any]] | None = None,
+    walls_to_update: list[dict[str, Any]] | None = None,
+    walls_to_remove: list[str] | None = None,
+    clear_all_walls: bool = False,
+    lights_to_add: list[dict[str, Any]] | None = None,
+    lights_to_update: list[dict[str, Any]] | None = None,
+    lights_to_remove: list[str] | None = None,
+    clear_all_lights: bool = False,
+    notes_to_add: list[dict[str, Any]] | None = None,
+    notes_to_update: list[dict[str, Any]] | None = None,
+    notes_to_remove: list[str] | None = None,
+    clear_all_notes: bool = False,
+    drawings_to_add: list[dict[str, Any]] | None = None,
+    drawings_to_remove: list[str] | None = None,
+    clear_all_drawings: bool = False,
+    tiles_to_add: list[dict[str, Any]] | None = None,
+    tiles_to_remove: list[str] | None = None,
+    clear_all_tiles: bool = False,
+    tokens_to_update: list[dict[str, Any]] | None = None,
+    tokens_to_remove: list[str] | None = None,
+    delete_all_token_matches: bool = False,
+) -> dict[str, Any]:
+    """Batch-add, edit, or delete walls/doors, ambient lights, map pins/notes, drawings, tiles, and placed tokens on a Foundry VTT scene.
+    - scene_name_or_id: Scene ID or name (defaults to the active scene when empty). Use `get_scene_details` first to inspect existing element IDs and coordinates.
+    - walls_to_add / walls_to_update: Wall dicts with 'c': [x1, y1, x2, y2] (or x1/y1/x2/y2), optional 'preset' ('wall', 'door', 'open_door', 'locked_door', 'secret_door', 'window', 'terrain', 'invisible', 'ethereal', 'one_way_left', 'one_way_right'), or individual 'door' ('none'|'door'|'secret'), 'door_state' ('closed'|'open'|'locked'), 'move' ('normal'|'none'), 'sight'/'light'/'sound' ('normal'|'limited'|'none'|'proximity'|'distance'), and 'dir' ('both'|'left'|'right'). Include 'id' in walls_to_update.
+    - lights_to_add / lights_to_update: Light dicts with 'x', 'y', 'bright', 'dim', 'color' ('#ff9933'), 'alpha' (0–1), 'angle' (0–360), 'rotation', 'walls' (bool), 'vision' (bool), 'hidden' (bool), 'negative' (bool), 'animation_type' ('torch', 'pulse', 'fog', 'sunburst', 'ghost', 'fairy', etc.), 'animation_speed' (1–10), 'animation_intensity' (1–10). Include 'id' in lights_to_update.
+    - notes_to_add / notes_to_update: Map pin dicts with 'x', 'y', 'journal' (journal name or ID), 'page' (optional page title or ID), 'label'/'text', 'icon' (e.g. 'icons/svg/book.svg'), 'icon_size' (>=32), 'text_color', 'global' (bool). Include 'id' or 'query' in notes_to_update.
+    - drawings_to_add: Room label or zone dicts with 'x', 'y', 'width', 'height', 'shape_type' ('rectangle'|'ellipse'|'polygon'), 'points', 'text', 'font_size', 'text_color', 'stroke_color', 'fill_color', 'fill_alpha', 'hidden'.
+    - tiles_to_add: Prop/roof tile dicts with 'src' (Foundry asset path), 'x', 'y', 'width', 'height', 'elevation', 'overhead' (bool), 'rotation', 'alpha', 'hidden'.
+    - tokens_to_update / tokens_to_remove: Reposition, rotate, resize, hide/reveal, or delete placed tokens via 'query' or 'id' ({'query': 'Goblin 1', 'x': 1400, 'y': 900, 'hidden': False, 'elevation': 10, 'disposition': -1}).
+    """
+    return await execute_in_foundry(
+        "update_scene_elements",
+        {
+            "query": scene_name_or_id,
+            "walls_to_add": walls_to_add or [],
+            "walls_to_update": walls_to_update or [],
+            "walls_to_remove": walls_to_remove or [],
+            "clear_all_walls": clear_all_walls,
+            "lights_to_add": lights_to_add or [],
+            "lights_to_update": lights_to_update or [],
+            "lights_to_remove": lights_to_remove or [],
+            "clear_all_lights": clear_all_lights,
+            "notes_to_add": notes_to_add or [],
+            "notes_to_update": notes_to_update or [],
+            "notes_to_remove": notes_to_remove or [],
+            "clear_all_notes": clear_all_notes,
+            "drawings_to_add": drawings_to_add or [],
+            "drawings_to_remove": drawings_to_remove or [],
+            "clear_all_drawings": clear_all_drawings,
+            "tiles_to_add": tiles_to_add or [],
+            "tiles_to_remove": tiles_to_remove or [],
+            "clear_all_tiles": clear_all_tiles,
+            "tokens_to_update": tokens_to_update or [],
+            "tokens_to_remove": tokens_to_remove or [],
+            "delete_all_token_matches": delete_all_token_matches,
+        },
+        timeout=35.0,
+    )
+
+
+@mcp.tool()
+async def delete_scene(
+    scene_name_or_id: str,
+    allow_active: bool = False,
+) -> dict[str, Any]:
+    """Permanently delete a Foundry VTT scene by name or ID.
+    Refuses to delete the currently active scene unless `allow_active=True` is explicitly passed or another scene is activated first.
+    """
+    return await execute_in_foundry(
+        "delete_scene",
+        {
+            "query": scene_name_or_id,
+            "allow_active": allow_active,
+        },
+        timeout=25.0,
     )
 
 

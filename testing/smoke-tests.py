@@ -239,7 +239,9 @@ def main() -> int:
 
     # Read-only / inspection tools (safe to run repeatedly)
     read_calls: list[tuple[str, dict[str, Any]]] = [
+        ("list_scenes", {"folder_name": "", "navigation_only": False}),
         ("get_active_scene", {}),
+        ("get_scene_details", {"scene_name_or_id": ""}),
         ("get_combat_tracker", {}),
         ("list_actors", {"actor_type": ""}),
         ("get_actor_details", {"actor_name_or_id": "Vinny"}),
@@ -275,6 +277,11 @@ def main() -> int:
             ("delete_compendium_pack", {"pack_id": "world.mcp-smoke-pack"}),
             ("upsert_faction_compendium", {"pack_id": "world.mcp-smoke-factions", "pack_label": "MCP Smoke Factions", "name": "Smoke Test Syndicate", "summary": "Smoke test summary", "description": "<p>Smoke test faction</p>", "ranks": [{"name": "Outcast", "minScore": -5, "description": "Hostile"}, {"name": "Neutral", "minScore": 0, "description": "Unaligned"}, {"name": "Trusted", "renown": 10, "description": "Ally"}]}),
             ("delete_compendium_pack", {"pack_id": "world.mcp-smoke-factions"}),
+            ("create_scene", {"name": "MCP Smoke Scene", "width": 2000, "height": 1500, "grid_type": "square", "grid_size": 100, "darkness": 0.25, "activate": False, "walls": [{"c": [200, 200, 800, 200], "preset": "wall"}], "lights": [{"x": 500, "y": 500, "bright": 20, "dim": 40, "color": "#ff9933", "animation_type": "torch"}]}),
+            ("update_scene", {"scene_name_or_id": "MCP Smoke Scene", "grid": {"distance": 10, "units": "ft"}, "darkness": 0.5, "activate": False}),
+            ("update_scene_elements", {"scene_name_or_id": "MCP Smoke Scene", "walls_to_add": [{"c": [800, 200, 1000, 200], "preset": "door"}], "drawings_to_add": [{"x": 300, "y": 300, "width": 200, "height": 80, "text": "1A. Entry"}]}),
+            ("get_scene_details", {"scene_name_or_id": "MCP Smoke Scene"}),
+            ("delete_scene", {"scene_name_or_id": "MCP Smoke Scene", "allow_active": False}),
         ]
         for tool_name, tool_args in mutation_calls:
             step_call(f"tool:{tool_name}", "tools/call", {"name": tool_name, "arguments": tool_args})

@@ -1,9 +1,16 @@
-import { findActor } from '../helpers.js';
+import { findActor, findScene } from '../helpers.js';
 import { registerTool } from '../registry.js';
 
 async function spawnTokens(game, payload = {}) {
-  const scene = game.scenes.active;
-  if (!scene) return { error: 'No active scene to spawn tokens onto.' };
+  const rawQuery = String(payload.scene_query ?? '').trim();
+  const scene = findScene(game, rawQuery, true);
+  if (!scene) {
+    return {
+      error: rawQuery
+        ? `Scene not found: ${rawQuery}`
+        : 'No active scene to spawn tokens onto.',
+    };
+  }
 
   const gridSize = scene.grid?.size || 100;
   const defaultX = Math.floor((scene.width || 2000) / 2);

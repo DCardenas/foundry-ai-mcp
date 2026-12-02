@@ -294,7 +294,11 @@ export async function ensureItemActivities(itemDoc, rawSpec = {}) {
   }
 }
 
-export async function uploadPortraitBase64(base64Data, filename) {
+export async function uploadAssetBase64(
+  base64Data,
+  filename,
+  targetDir = 'ai-portraits',
+) {
   const cleanB64 = base64Data.includes(',')
     ? base64Data.split(',', 2)[1]
     : base64Data;
@@ -310,12 +314,15 @@ export async function uploadPortraitBase64(base64Data, filename) {
       ? 'image/jpeg'
       : ext === 'webp'
         ? 'image/webp'
-        : 'image/png';
+        : ext === 'svg'
+          ? 'image/svg+xml'
+          : ext === 'avif'
+            ? 'image/avif'
+            : 'image/png';
   const file = new File([byteArray], filename, { type: mime });
 
   const FP =
     foundry.applications?.apps?.FilePicker?.implementation ?? FilePicker;
-  const targetDir = 'ai-portraits';
   try {
     await FP.createDirectory('data', targetDir);
   } catch (_) {}
@@ -327,4 +334,563 @@ export async function uploadPortraitBase64(base64Data, filename) {
     { notify: false },
   );
   return uploadRes.path;
+}
+
+export async function uploadPortraitBase64(base64Data, filename) {
+  return uploadAssetBase64(base64Data, filename, 'ai-portraits');
+}
+
+export async function uploadMapBase64(base64Data, filename) {
+  return uploadAssetBase64(base64Data, filename, 'ai-maps');
+}
+
+export function findScene(game, query, fallbackActive = false) {
+  const raw = String(query ?? '').trim();
+  if (!raw) {
+    return fallbackActive
+      ? game.scenes.active || game.scenes.viewed || null
+      : null;
+  }
+  const q = raw.toLowerCase();
+  return (
+    game.scenes.get(raw) ||
+    game.scenes.find((s) => s.name?.toLowerCase() === q) ||
+    game.scenes.find((s) => s.navName && s.navName.toLowerCase() === q) ||
+    game.scenes.find((s) => s.name?.toLowerCase().includes(q)) ||
+    game.scenes.find((s) => s.navName && s.navName.toLowerCase().includes(q)) ||
+    null
+  );
+}
+
+const GRID_TYPE_MAP = {
+  0: 0,
+  none: 0,
+  gridless: 0,
+  1: 1,
+  square: 1,
+  2: 2,
+  hex: 2,
+  hexoddr: 2,
+  hexrowodd: 2,
+  3: 3,
+  hexevenr: 3,
+  hexroweven: 3,
+  4: 4,
+  hexoddq: 4,
+  hexcolodd: 4,
+  5: 5,
+  hexevenq: 5,
+  hexcoleven: 5,
+};
+
+export const GRID_TYPE_NAMES = {
+  0: 'gridless',
+  1: 'square',
+  2: 'hex_odd_r',
+  3: 'hex_even_r',
+  4: 'hex_odd_q',
+  5: 'hex_even_q',
+};
+
+export function normalizeGridType(rawType) {
+  if (rawType === undefined || rawType === null || rawType === '') return null;
+  if (typeof rawType === 'number' && Number.isInteger(rawType)) {
+    return rawType >= 0 && rawType <= 5 ? rawType : null;
+  }
+  const key = String(rawType)
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  return GRID_TYPE_MAP[key] ?? null;
+}
+
+const WALL_SENSE_MAP = {
+  0: 0,
+  none: 0,
+  10: 10,
+  limited: 10,
+  terrain: 10,
+  20: 20,
+  normal: 20,
+  block: 20,
+  30: 30,
+  proximity: 30,
+  40: 40,
+  distance: 40,
+};
+
+const WALL_MOVE_MAP = {
+  0: 0,
+  none: 0,
+  open: 0,
+  20: 20,
+  10: 20,
+  normal: 20,
+  limited: 20,
+  block: 20,
+};
+
+const WALL_DOOR_MAP = {
+  0: 0,
+  none: 0,
+  wall: 0,
+  1: 1,
+  door: 1,
+  2: 2,
+  secret: 2,
+  secretdoor: 2,
+};
+
+const WALL_DOOR_STATE_MAP = {
+  0: 0,
+  closed: 0,
+  shut: 0,
+  1: 1,
+  open: 1,
+  2: 2,
+  locked: 2,
+};
+
+const WALL_DIR_MAP = {
+  0: 0,
+  both: 0,
+  1: 1,
+  left: 1,
+  2: 2,
+  right: 2,
+};
+
+const WALL_PRESETS = {
+  wall: { move: 20, light: 20, sight: 20, sound: 20, door: 0, ds: 0, dir: 0 },
+  door: { move: 20, light: 20, sight: 20, sound: 20, door: 1, ds: 0, dir: 0 },
+  open_door: { move: 20, light: 20, sight: 20, sound: 20, door: 1, ds: 1, dir: 0 },
+  locked_door: { move: 20, light: 20, sight: 20, sound: 20, door: 1, ds: 2, dir: 0 },
+  secret_door: { move: 20, light: 20, sight: 20, sound: 20, door: 2, ds: 0, dir: 0 },
+  window: { move: 20, light: 0, sight: 0, sound: 20, door: 0, ds: 0, dir: 0 },
+  terrain: { move: 20, light: 10, sight: 10, sound: 10, door: 0, ds: 0, dir: 0 },
+  invisible: { move: 20, light: 0, sight: 0, sound: 0, door: 0, ds: 0, dir: 0 },
+  ethereal: { move: 0, light: 20, sight: 20, sound: 0, door: 0, ds: 0, dir: 0 },
+  one_way_left: { move: 20, light: 20, sight: 20, sound: 20, door: 0, ds: 0, dir: 1 },
+  one_way_right: { move: 20, light: 20, sight: 20, sound: 20, door: 0, ds: 0, dir: 2 },
+};
+
+function normalizeEnum(val, mapObj, fallback) {
+  if (val === undefined || val === null || val === '') return fallback;
+  if (typeof val === 'number' && mapObj[val] !== undefined) return mapObj[val];
+  const key = String(val)
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  return mapObj[key] !== undefined ? mapObj[key] : fallback;
+}
+
+export function extractWallCoords(spec = {}) {
+  if (Array.isArray(spec.c) && spec.c.length === 4) {
+    const coords = spec.c.map((n) => Math.round(Number(n)));
+    if (coords.every(Number.isFinite)) return coords;
+  }
+  if (
+    spec.x1 !== undefined &&
+    spec.y1 !== undefined &&
+    spec.x2 !== undefined &&
+    spec.y2 !== undefined
+  ) {
+    const coords = [spec.x1, spec.y1, spec.x2, spec.y2].map((n) =>
+      Math.round(Number(n)),
+    );
+    if (coords.every(Number.isFinite)) return coords;
+  }
+  return null;
+}
+
+export function prepareWallDocumentData(rawWall = {}, isPatch = false) {
+  const presetKey = String(rawWall.preset ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  const base = presetKey && WALL_PRESETS[presetKey]
+    ? { ...WALL_PRESETS[presetKey] }
+    : isPatch
+      ? {}
+      : { ...WALL_PRESETS.wall };
+
+  const out = { ...base };
+  const coords = extractWallCoords(rawWall);
+  if (coords) {
+    if (coords[0] === coords[2] && coords[1] === coords[3]) {
+      throw new Error(
+        `Zero-length wall segment [${coords.join(', ')}] is invalid; start and end points must differ.`,
+      );
+    }
+    out.c = coords;
+  } else if (!isPatch) {
+    throw new Error(
+      "Wall spec requires coordinates via 'c': [x1, y1, x2, y2] or {x1, y1, x2, y2}.",
+    );
+  }
+
+  if (rawWall.sense !== undefined) {
+    const senseVal = normalizeEnum(rawWall.sense, WALL_SENSE_MAP, 20);
+    out.light = senseVal;
+    out.sight = senseVal;
+    out.sound = senseVal;
+  }
+  if (rawWall.move !== undefined) {
+    out.move = normalizeEnum(rawWall.move, WALL_MOVE_MAP, out.move ?? 20);
+  }
+  if (rawWall.light !== undefined) {
+    out.light = normalizeEnum(rawWall.light, WALL_SENSE_MAP, out.light ?? 20);
+  }
+  if (rawWall.sight !== undefined) {
+    out.sight = normalizeEnum(rawWall.sight, WALL_SENSE_MAP, out.sight ?? 20);
+  }
+  if (rawWall.sound !== undefined) {
+    out.sound = normalizeEnum(rawWall.sound, WALL_SENSE_MAP, out.sound ?? 20);
+  }
+  if (rawWall.door !== undefined) {
+    out.door = normalizeEnum(rawWall.door, WALL_DOOR_MAP, out.door ?? 0);
+  }
+  const rawDs = rawWall.ds ?? rawWall.door_state ?? rawWall.state;
+  if (rawDs !== undefined) {
+    out.ds = normalizeEnum(rawDs, WALL_DOOR_STATE_MAP, out.ds ?? 0);
+  }
+  if (rawWall.dir !== undefined) {
+    out.dir = normalizeEnum(rawWall.dir, WALL_DIR_MAP, out.dir ?? 0);
+  }
+  if (rawWall.threshold && typeof rawWall.threshold === 'object') {
+    out.threshold = foundry.utils.deepClone(rawWall.threshold);
+  }
+
+  return out;
+}
+
+export function prepareLightDocumentData(rawLight = {}, isPatch = false) {
+  const out = {};
+  if (rawLight.x !== undefined) out.x = Number(rawLight.x);
+  else if (!isPatch) out.x = 0;
+
+  if (rawLight.y !== undefined) out.y = Number(rawLight.y);
+  else if (!isPatch) out.y = 0;
+
+  if (rawLight.elevation !== undefined) out.elevation = Number(rawLight.elevation);
+  if (rawLight.rotation !== undefined) out.rotation = Number(rawLight.rotation);
+  if (rawLight.walls !== undefined) out.walls = Boolean(rawLight.walls);
+  if (rawLight.vision !== undefined) out.vision = Boolean(rawLight.vision);
+  if (rawLight.hidden !== undefined) out.hidden = Boolean(rawLight.hidden);
+
+  const cfgSrc =
+    rawLight.config && typeof rawLight.config === 'object'
+      ? foundry.utils.deepClone(rawLight.config)
+      : {};
+
+  if (rawLight.dim !== undefined) cfgSrc.dim = Number(rawLight.dim);
+  else if (!isPatch && cfgSrc.dim === undefined) cfgSrc.dim = 40;
+
+  if (rawLight.bright !== undefined) cfgSrc.bright = Number(rawLight.bright);
+  else if (!isPatch && cfgSrc.bright === undefined) cfgSrc.bright = 20;
+
+  if (rawLight.angle !== undefined) cfgSrc.angle = Number(rawLight.angle);
+  if (rawLight.color !== undefined) cfgSrc.color = rawLight.color || null;
+  if (rawLight.alpha !== undefined) cfgSrc.alpha = Number(rawLight.alpha);
+  if (rawLight.negative !== undefined) cfgSrc.negative = Boolean(rawLight.negative);
+  if (rawLight.luminosity !== undefined) cfgSrc.luminosity = Number(rawLight.luminosity);
+  if (rawLight.attenuation !== undefined) cfgSrc.attenuation = Number(rawLight.attenuation);
+
+  const animType = rawLight.animation_type ?? rawLight.animation?.type;
+  const animSpeed = rawLight.animation_speed ?? rawLight.animation?.speed;
+  const animIntensity = rawLight.animation_intensity ?? rawLight.animation?.intensity;
+  if (
+    animType !== undefined ||
+    animSpeed !== undefined ||
+    animIntensity !== undefined
+  ) {
+    cfgSrc.animation = {
+      ...(cfgSrc.animation || {}),
+      ...(animType !== undefined ? { type: animType || null } : {}),
+      ...(animSpeed !== undefined ? { speed: Number(animSpeed) } : {}),
+      ...(animIntensity !== undefined ? { intensity: Number(animIntensity) } : {}),
+    };
+  }
+  if (rawLight.darkness && typeof rawLight.darkness === 'object') {
+    cfgSrc.darkness = foundry.utils.deepClone(rawLight.darkness);
+  }
+
+  if (Object.keys(cfgSrc).length > 0) {
+    out.config = cfgSrc;
+  }
+  return out;
+}
+
+export function prepareNoteDocumentData(game, rawNote = {}, isPatch = false) {
+  const out = {};
+  if (rawNote.x !== undefined) out.x = Number(rawNote.x);
+  else if (!isPatch) out.x = 0;
+
+  if (rawNote.y !== undefined) out.y = Number(rawNote.y);
+  else if (!isPatch) out.y = 0;
+
+  if (rawNote.elevation !== undefined) out.elevation = Number(rawNote.elevation);
+
+  const journalRef =
+    rawNote.entryId ?? rawNote.journal_id ?? rawNote.journal ?? rawNote.journal_name;
+  let resolvedJournal = null;
+  if (journalRef !== undefined) {
+    if (!journalRef) {
+      out.entryId = null;
+    } else {
+      const q = String(journalRef).trim();
+      const qLower = q.toLowerCase();
+      resolvedJournal =
+        game.journal.get(q) ||
+        game.journal.find((j) => j.name?.toLowerCase() === qLower) ||
+        game.journal.find((j) => j.name?.toLowerCase().includes(qLower)) ||
+        null;
+      if (!resolvedJournal) {
+        throw new Error(`Journal not found for scene note: ${journalRef}`);
+      }
+      out.entryId = resolvedJournal.id;
+    }
+  }
+
+  const pageRef = rawNote.pageId ?? rawNote.page_id ?? rawNote.page ?? rawNote.page_title;
+  if (pageRef !== undefined) {
+    if (!pageRef) {
+      out.pageId = null;
+    } else if (resolvedJournal) {
+      const pq = String(pageRef).trim();
+      const pqLower = pq.toLowerCase();
+      const pageDoc =
+        resolvedJournal.pages.get(pq) ||
+        resolvedJournal.pages.find((p) => p.name?.toLowerCase() === pqLower) ||
+        resolvedJournal.pages.find((p) => p.name?.toLowerCase().includes(pqLower)) ||
+        null;
+      if (pageDoc) out.pageId = pageDoc.id;
+    } else {
+      out.pageId = String(pageRef);
+    }
+  }
+
+  const textVal = rawNote.text ?? rawNote.label;
+  if (textVal !== undefined) out.text = String(textVal);
+  if (rawNote.iconSize !== undefined || rawNote.icon_size !== undefined) {
+    out.iconSize = Math.max(32, Number(rawNote.iconSize ?? rawNote.icon_size));
+  }
+  if (rawNote.fontSize !== undefined || rawNote.font_size !== undefined) {
+    out.fontSize = Number(rawNote.fontSize ?? rawNote.font_size);
+  }
+  if (rawNote.textColor !== undefined || rawNote.text_color !== undefined) {
+    out.textColor = String(rawNote.textColor ?? rawNote.text_color);
+  }
+  if (rawNote.global !== undefined) {
+    out.global = Boolean(rawNote.global);
+  }
+  const iconSrc = rawNote.icon ?? rawNote.texture?.src;
+  const iconTint = rawNote.tint ?? rawNote.texture?.tint;
+  if (iconSrc !== undefined || iconTint !== undefined) {
+    out.texture = {
+      ...(iconSrc !== undefined ? { src: iconSrc || 'icons/svg/book.svg' } : {}),
+      ...(iconTint !== undefined ? { tint: iconTint || null } : {}),
+    };
+  }
+
+  return out;
+}
+
+export async function detectImageDimensions(imagePath) {
+  if (!imagePath) return null;
+  try {
+    const loadTex = foundry.canvas?.loadTexture ?? globalThis.loadTexture;
+    if (typeof loadTex === 'function') {
+      const tex = await loadTex(imagePath);
+      const w = Number(tex?.baseTexture?.realWidth || tex?.baseTexture?.width || tex?.width || 0);
+      const h = Number(tex?.baseTexture?.realHeight || tex?.baseTexture?.height || tex?.height || 0);
+      if (w > 0 && h > 0) return { width: Math.round(w), height: Math.round(h) };
+    }
+  } catch (_) {}
+  return null;
+}
+
+export async function refreshSceneThumbnail(scene) {
+  if (!scene || typeof scene.createThumbnail !== 'function') return;
+  try {
+    const thumbData = await scene.createThumbnail();
+    if (thumbData?.thumb) {
+      await scene.update({ thumb: thumbData.thumb });
+    }
+  } catch (_) {}
+}
+
+export function serializeSceneSummary(scene) {
+  const gridTypeNum = scene.grid?.type ?? 1;
+  return {
+    id: scene.id,
+    name: scene.name,
+    active: Boolean(scene.active),
+    navigation: Boolean(scene.navigation),
+    navName: scene.navName || null,
+    folder: scene.folder?.name ?? null,
+    folderId: scene.folder?.id ?? null,
+    width: scene.width,
+    height: scene.height,
+    padding: scene.padding ?? 0,
+    backgroundSrc: scene.background?.src ?? null,
+    backgroundColor: scene.backgroundColor ?? null,
+    gridType: GRID_TYPE_NAMES[gridTypeNum] ?? String(gridTypeNum),
+    gridSize: scene.grid?.size ?? 100,
+    gridDistance: scene.grid?.distance ?? 5,
+    gridUnits: scene.grid?.units ?? 'ft',
+    tokenVision: Boolean(scene.tokenVision),
+    fogExploration: Boolean(scene.fog?.exploration ?? scene.fogExploration),
+    globalLight: Boolean(
+      scene.environment?.globalLight?.enabled ?? scene.globalLight,
+    ),
+    darkness: scene.environment?.darknessLevel ?? scene.darkness ?? 0,
+    counts: {
+      tokens: scene.tokens?.size ?? 0,
+      walls: scene.walls?.size ?? 0,
+      lights: scene.lights?.size ?? 0,
+      notes: scene.notes?.size ?? 0,
+      drawings: scene.drawings?.size ?? 0,
+      tiles: scene.tiles?.size ?? 0,
+      sounds: scene.sounds?.size ?? 0,
+    },
+  };
+}
+
+export function serializeSceneDetails(scene) {
+  const summary = serializeSceneSummary(scene);
+  return {
+    ...summary,
+    background: {
+      src: scene.background?.src ?? null,
+      offsetX: scene.background?.offsetX ?? 0,
+      offsetY: scene.background?.offsetY ?? 0,
+      scaleX: scene.background?.scaleX ?? 1,
+      scaleY: scene.background?.scaleY ?? 1,
+      rotation: scene.background?.rotation ?? 0,
+    },
+    foreground: scene.foreground ?? null,
+    foregroundElevation: scene.foregroundElevation ?? null,
+    initial: scene.initial
+      ? {
+          x: scene.initial.x ?? null,
+          y: scene.initial.y ?? null,
+          scale: scene.initial.scale ?? null,
+        }
+      : null,
+    grid: {
+      type: scene.grid?.type ?? 1,
+      typeName: summary.gridType,
+      size: scene.grid?.size ?? 100,
+      distance: scene.grid?.distance ?? 5,
+      units: scene.grid?.units ?? 'ft',
+      color: scene.grid?.color ?? '#000000',
+      alpha: scene.grid?.alpha ?? 0.2,
+      thickness: scene.grid?.thickness ?? 1,
+      style: scene.grid?.style ?? 'solidLines',
+    },
+    environment: {
+      darknessLevel: scene.environment?.darknessLevel ?? scene.darkness ?? 0,
+      darknessLock: Boolean(scene.environment?.darknessLock ?? scene.darknessLock),
+      globalLight: {
+        enabled: Boolean(
+          scene.environment?.globalLight?.enabled ?? scene.globalLight,
+        ),
+        alpha: scene.environment?.globalLight?.alpha ?? 0.5,
+        bright: Boolean(scene.environment?.globalLight?.bright),
+        darknessMin: scene.environment?.globalLight?.darkness?.min ?? 0,
+        darknessMax: scene.environment?.globalLight?.darkness?.max ?? 1,
+      },
+      cycle: Boolean(scene.environment?.cycle ?? true),
+    },
+    playlistId: scene.playlist?.id ?? scene.playlist ?? null,
+    playlistName: scene.playlist?.name ?? null,
+    journalId: scene.journal?.id ?? scene.journal ?? null,
+    journalName: scene.journal?.name ?? null,
+    weather: scene.weather || null,
+    tokens: (scene.tokens ?? []).map((t) => ({
+      id: t.id,
+      name: t.name,
+      actorId: t.actorId ?? null,
+      x: t.x,
+      y: t.y,
+      elevation: t.elevation ?? 0,
+      width: t.width ?? 1,
+      height: t.height ?? 1,
+      rotation: t.rotation ?? 0,
+      hidden: Boolean(t.hidden),
+      disposition: t.disposition ?? 0,
+    })),
+    walls: (scene.walls ?? []).map((w) => ({
+      id: w.id,
+      c: Array.from(w.c || []),
+      move: w.move,
+      light: w.light,
+      sight: w.sight,
+      sound: w.sound,
+      dir: w.dir,
+      door: w.door,
+      ds: w.ds,
+    })),
+    lights: (scene.lights ?? []).map((l) => ({
+      id: l.id,
+      x: l.x,
+      y: l.y,
+      elevation: l.elevation ?? 0,
+      rotation: l.rotation ?? 0,
+      walls: Boolean(l.walls),
+      vision: Boolean(l.vision),
+      hidden: Boolean(l.hidden),
+      config: {
+        dim: l.config?.dim ?? 0,
+        bright: l.config?.bright ?? 0,
+        angle: l.config?.angle ?? 360,
+        color: l.config?.color ?? null,
+        alpha: l.config?.alpha ?? 0.5,
+        negative: Boolean(l.config?.negative),
+        animation: l.config?.animation
+          ? {
+              type: l.config.animation.type ?? null,
+              speed: l.config.animation.speed ?? 5,
+              intensity: l.config.animation.intensity ?? 5,
+            }
+          : null,
+      },
+    })),
+    notes: (scene.notes ?? []).map((n) => ({
+      id: n.id,
+      entryId: n.entryId ?? null,
+      journalName: n.entry?.name ?? null,
+      pageId: n.pageId ?? null,
+      x: n.x,
+      y: n.y,
+      text: n.text || n.label || '',
+      iconSize: n.iconSize ?? 40,
+      icon: n.texture?.src ?? null,
+      global: Boolean(n.global),
+    })),
+    drawings: (scene.drawings ?? []).map((d) => ({
+      id: d.id,
+      x: d.x,
+      y: d.y,
+      shapeType: d.shape?.type ?? 'r',
+      width: d.shape?.width ?? 0,
+      height: d.shape?.height ?? 0,
+      text: d.text || '',
+      strokeColor: d.strokeColor ?? null,
+      fillColor: d.fillColor ?? null,
+      hidden: Boolean(d.hidden),
+    })),
+    tiles: (scene.tiles ?? []).map((t) => ({
+      id: t.id,
+      x: t.x,
+      y: t.y,
+      width: t.width,
+      height: t.height,
+      elevation: t.elevation ?? 0,
+      rotation: t.rotation ?? 0,
+      hidden: Boolean(t.hidden),
+      src: t.texture?.src ?? null,
+    })),
+  };
 }
