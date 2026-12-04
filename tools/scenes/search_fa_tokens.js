@@ -9,12 +9,13 @@ async function searchFaTokensTool(game, payload = {}) {
     folder: payload.folder ?? '',
     refresh: Boolean(payload.refresh),
   });
+  delete result._entries;
 
   if (result.totalIndexed === 0) {
     return {
       ...result,
       hint:
-        'No token images were found in the scanned folders. Configure a local token folder in FA Nexus settings or pass an explicit `folder` path (e.g. "fa-nexus-tokens" or "tokens").',
+        'No token images were found in FA Nexus cloud catalog or local folders. Check FA Nexus cloud/folder settings or pass an explicit `folder` path.',
     };
   }
 

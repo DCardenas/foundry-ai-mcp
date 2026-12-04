@@ -1130,6 +1130,7 @@ async def spawn_tokens(
         await execute_in_foundry(
             "spawn_tokens",
             {"spawns": spawns, "scene_query": scene_name_or_id},
+            timeout=40.0,
         )
     )
 

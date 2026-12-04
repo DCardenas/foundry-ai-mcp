@@ -28,6 +28,7 @@ async function spawnTokens(game, payload = {}) {
   const tokenDocs = [];
   const placementMeta = [];
   const allWarnings = [];
+  let totalDownloadedFa = 0;
 
   for (const spec of spawns) {
     const actor = findActor(game, spec.actor);
@@ -60,6 +61,7 @@ async function spawnTokens(game, payload = {}) {
         folder: spec.fa_folder,
       });
       resolvedImgs = artRes.paths;
+      totalDownloadedFa += Number(artRes.downloadedCount || 0);
       if (artRes.warning) {
         allWarnings.push(`${actor.name}: ${artRes.warning}`);
       }
@@ -116,6 +118,9 @@ async function spawnTokens(game, payload = {}) {
       return entry;
     }),
   };
+  if (totalDownloadedFa > 0) {
+    out.downloadedFaTokens = totalDownloadedFa;
+  }
   if (allWarnings.length > 0) {
     out.warnings = allWarnings;
   }

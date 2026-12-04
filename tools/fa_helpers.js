@@ -1,20 +1,26 @@
 /**
  * Forgotten Adventures (FA Nexus / FA Token Browser / local FA folders)
- * runtime discovery, catalog indexing, search, and cloud-to-local resolution.
+ * runtime discovery, unified cloud + local catalog indexing, search,
+ * and on-demand cloud-to-local downloading via FA Nexus services.
  */
 
 const IMAGE_EXT_RE = /\.(webp|png|jpg|jpeg|gif|svg)$/i;
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_SCAN_DIRS = 400;
-const MAX_INDEXED_FILES = 15000;
+const MAX_INDEXED_FILES = 100000;
 
 let _cache = {
   builtAt: 0,
   key: '',
   faModule: null,
+  cloudEnabled: false,
   folders: [],
   entries: [],
+  byPath: new Map(),
 };
+
+let _faServices = null;
+let _faServicesLoaded = false;
 
 function getFilePickerImpl() {
   return (
@@ -22,6 +28,42 @@ function getFilePickerImpl() {
     globalThis.FilePicker ||
     null
   );
+}
+
+/**
+ * Dynamically load FA Nexus's own `NexusContentService` and `NexusDownloadManager`
+ * ES modules when `fa-nexus` is active in Foundry VTT.
+ */
+async function getFaNexusServices(game) {
+  if (_faServicesLoaded) return _faServices;
+  _faServicesLoaded = true;
+
+  const mod = game?.modules?.get?.('fa-nexus');
+  if (!mod?.active) return null;
+
+  try {
+    const contentMod = await import(
+      '/modules/fa-nexus/scripts/content/nexus-content-service.js'
+    );
+    const downloadMod = await import(
+      '/modules/fa-nexus/scripts/content/nexus-download-manager.js'
+    );
+    if (!contentMod?.NexusContentService || !downloadMod?.NexusDownloadManager) {
+      return null;
+    }
+
+    const contentService = new contentMod.NexusContentService();
+    const downloadManager = new downloadMod.NexusDownloadManager();
+    try {
+      await downloadManager.initialize();
+    } catch (_) {}
+
+    _faServices = { contentService, downloadManager };
+    return _faServices;
+  } catch (err) {
+    console.warn('AI Companion: Failed to load FA Nexus services:', err);
+    return null;
+  }
 }
 
 /**
@@ -33,7 +75,6 @@ export function discoverFaRuntime(game) {
   const faModules = modules.filter(
     (m) => m?.active && /^(fa-|forgotten)/i.test(String(m.id || '')),
   );
-  // Prefer fa-nexus over legacy fa-token-browser
   faModules.sort((a, b) => {
     if (a.id === 'fa-nexus') return -1;
     if (b.id === 'fa-nexus') return 1;
@@ -48,7 +89,6 @@ export function discoverFaRuntime(game) {
     if (typeof val === 'string') {
       const trimmed = val.trim();
       if (!trimmed) return;
-      // Some settings store JSON arrays/objects as strings
       if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
         try {
           addPathLike(JSON.parse(trimmed));
@@ -71,13 +111,14 @@ export function discoverFaRuntime(game) {
     }
   };
 
-  // Harvest folder paths from any active FA module's settings
   for (const mod of faModules) {
     const prefix = `${mod.id}.`;
     for (const fullKey of game?.settings?.settings?.keys?.() || []) {
       if (!fullKey.startsWith(prefix)) continue;
       const key = fullKey.slice(prefix.length);
-      if (!/(token|folder|dir|path|cache|download|local)/i.test(key)) continue;
+      if (!/(tokenFolders|cloudDownloadDirTokens|token.*folder|token.*dir)/i.test(key)) {
+        continue;
+      }
       try {
         const val = game.settings.get(mod.id, key);
         addPathLike(val);
@@ -85,11 +126,20 @@ export function discoverFaRuntime(game) {
     }
   }
 
+  let cloudTokensEnabled = true;
+  if (primary?.id === 'fa-nexus') {
+    try {
+      const settingVal = game.settings.get('fa-nexus', 'cloudTokensEnabled');
+      if (settingVal === false) cloudTokensEnabled = false;
+    } catch (_) {}
+  }
+
   return {
     faModule: primary
       ? { id: primary.id, title: primary.title, version: primary.version }
       : null,
     moduleInstance: primary,
+    cloudTokensEnabled,
     configuredFolders: Array.from(folderSet),
   };
 }
@@ -98,14 +148,20 @@ export function discoverFaRuntime(game) {
  * Parse a token filename/path into human-readable metadata + inferred grid size.
  */
 function parseTokenMetadata(filePath, source = 'local', extra = {}) {
-  const cleanPath = String(filePath || '').replace(/\\/g, '/');
+  const cleanPath = String(filePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
   const parts = cleanPath.split('/').filter(Boolean);
-  const rawFile = parts[parts.length - 1] || cleanPath;
-  const stem = rawFile.replace(IMAGE_EXT_RE, '');
-  const folder = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
-  const displayName = stem.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const rawFile = extra.filename || parts[parts.length - 1] || cleanPath;
+  const stem = String(rawFile).replace(IMAGE_EXT_RE, '');
+  const folder =
+    extra.folder !== undefined
+      ? String(extra.folder)
+      : parts.length > 1
+        ? parts.slice(0, -1).join('/')
+        : '';
+  const displayName =
+    String(extra.displayName || '').trim() ||
+    stem.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
 
-  // Infer grid footprint from FA naming conventions (e.g. Scale2x2, 2x2, Huge, Large)
   let gridSize = Number(extra.gridSize || 0);
   if (!gridSize) {
     const scaleMatch = stem.match(/(?:scale)?(\d+)x(\d+)/i);
@@ -122,14 +178,16 @@ function parseTokenMetadata(filePath, source = 'local', extra = {}) {
     }
   }
 
-  const searchText = `${displayName} ${folder}`.toLowerCase();
+  const tagsText = Array.isArray(extra.tags) ? extra.tags.join(' ') : '';
+  const searchText = `${displayName} ${folder} ${tagsText}`.toLowerCase();
   return {
     path: cleanPath,
     name: displayName || rawFile,
     folder,
     gridSize,
     source,
-    ...(extra.cloudId ? { cloudId: extra.cloudId } : {}),
+    tier: extra.tier || (source === 'local' ? 'local' : 'free'),
+    ...(extra.localPath ? { localPath: extra.localPath } : {}),
     ...(extra.rawItem ? { _rawItem: extra.rawItem } : {}),
     _searchText: searchText,
     _stemLower: displayName.toLowerCase(),
@@ -184,54 +242,76 @@ async function scanLocalFolders(rootFolders) {
   return { scanned, entries };
 }
 
-/**
- * Best-effort query of an active FA Nexus / FA Token Browser runtime API if it
- * exposes a token catalog in memory.
- */
-async function collectFaApiEntries(moduleInstance) {
-  const candidates = [
-    moduleInstance?.api,
-    globalThis.faNexus,
-    globalThis.FaNexus,
-    globalThis.FANexus,
-  ].filter(Boolean);
-
-  for (const api of candidates) {
-    try {
-      let items = null;
-      if (typeof api.getTokens === 'function') {
-        items = await api.getTokens();
-      } else if (typeof api.listTokens === 'function') {
-        items = await api.listTokens();
-      } else if (Array.isArray(api.tokens)) {
-        items = api.tokens;
-      } else if (api.tokenService && typeof api.tokenService.getAll === 'function') {
-        items = await api.tokenService.getAll();
-      }
-
-      if (Array.isArray(items) && items.length > 0) {
-        const out = [];
-        for (const it of items.slice(0, MAX_INDEXED_FILES)) {
-          const path = it?.path ?? it?.file ?? it?.src ?? it?.url ?? '';
-          if (!path) continue;
-          const isCloud = Boolean(it?.isCloud || it?.source === 'cloud' || String(path).startsWith('http'));
-          out.push(
-            parseTokenMetadata(path, isCloud ? 'cloud' : 'local', {
-              gridSize: it?.gridSize ?? it?.size,
-              cloudId: it?.id ?? it?.cloudId,
-              rawItem: it,
-            }),
-          );
-        }
-        if (out.length > 0) return out;
-      }
-    } catch (_) {}
-  }
+function extractCloudItemsArray(listResult) {
+  if (Array.isArray(listResult)) return listResult;
+  if (Array.isArray(listResult?.items)) return listResult.items;
+  if (Array.isArray(listResult?.records)) return listResult.records;
+  if (Array.isArray(listResult?.results)) return listResult.results;
   return [];
 }
 
 /**
- * Build or return the cached FA token index.
+ * Load all cloud token records from FA Nexus's `NexusContentService` (syncing
+ * the manifest first if IndexedDB is empty or `forceRefresh` is true).
+ */
+async function collectFaCloudEntries(game, services, forceRefresh = false) {
+  if (!services?.contentService) return [];
+  const { contentService, downloadManager } = services;
+
+  let items = [];
+  try {
+    if (forceRefresh) {
+      await contentService.sync('tokens');
+    }
+    const res = await contentService.list('tokens', { limit: MAX_INDEXED_FILES });
+    items = extractCloudItemsArray(res);
+    if (items.length === 0 && !forceRefresh) {
+      await contentService.sync('tokens');
+      const res2 = await contentService.list('tokens', { limit: MAX_INDEXED_FILES });
+      items = extractCloudItemsArray(res2);
+    }
+  } catch (err) {
+    console.warn('AI Companion: FA Nexus cloud token list/sync failed:', err);
+    return [];
+  }
+
+  const out = [];
+  for (const item of items) {
+    const rawPath =
+      item?.file_path ?? item?.path ?? item?.relative_path ?? item?.filename ?? '';
+    if (!rawPath) continue;
+
+    let localPath = '';
+    if (downloadManager && typeof downloadManager.getLocalPath === 'function') {
+      try {
+        localPath = downloadManager.getLocalPath('tokens', item) || '';
+      } catch (_) {}
+    }
+
+    const tier = String(item?.tier || 'free').toLowerCase();
+    const displayName = item?.display_name ?? item?.name ?? '';
+    const folder = item?.folder ?? item?.path_prefix ?? undefined;
+    const gridSize =
+      Number(item?.grid_width || item?.gridWidth || item?.width || item?.size || 0) || 0;
+
+    out.push(
+      parseTokenMetadata(localPath || rawPath, localPath ? 'local' : 'cloud', {
+        filename: item?.filename,
+        displayName,
+        folder,
+        gridSize,
+        tier,
+        tags: item?.tags,
+        localPath: localPath || undefined,
+        rawItem: item,
+      }),
+    );
+  }
+  return out;
+}
+
+/**
+ * Build or return the cached unified FA token index (cloud + local).
  */
 export async function getFaTokenIndex(game, options = {}) {
   const customFolder = String(options.folder || '').trim().replace(/^\/+|\/+$/g, '');
@@ -249,6 +329,11 @@ export async function getFaTokenIndex(game, options = {}) {
   }
 
   const runtime = discoverFaRuntime(game);
+  const services =
+    !customFolder && runtime.cloudTokensEnabled
+      ? await getFaNexusServices(game)
+      : null;
+
   const defaultFallbacks = [
     'fa-nexus-tokens',
     'fa-nexus/tokens',
@@ -264,33 +349,149 @@ export async function getFaTokenIndex(game, options = {}) {
       ? runtime.configuredFolders
       : defaultFallbacks;
 
-  const [apiEntries, localRes] = await Promise.all([
-    customFolder ? Promise.resolve([]) : collectFaApiEntries(runtime.moduleInstance),
+  const [cloudEntries, localRes] = await Promise.all([
+    services
+      ? collectFaCloudEntries(game, services, forceRefresh)
+      : Promise.resolve([]),
     scanLocalFolders(foldersToScan),
   ]);
 
-  // Merge local + API entries (local takes precedence on duplicate paths)
+  // Merge local + cloud entries; preserve `_rawItem` on duplicates and prefer local paths
   const byPath = new Map();
+  const byStem = new Map();
+
   for (const e of localRes.entries) {
     byPath.set(e.path.toLowerCase(), e);
+    byStem.set(e._stemLower, e);
   }
-  for (const e of apiEntries) {
-    const key = e.path.toLowerCase();
-    if (!byPath.has(key)) byPath.set(key, e);
+
+  for (const e of cloudEntries) {
+    const pKey = e.path.toLowerCase();
+    const existing = byPath.get(pKey) || byStem.get(e._stemLower);
+    if (existing) {
+      if (!existing._rawItem && e._rawItem) existing._rawItem = e._rawItem;
+      if (e.tier && existing.tier === 'local') existing.tier = e.tier;
+      byPath.set(pKey, existing);
+    } else {
+      byPath.set(pKey, e);
+    }
   }
+
+  // Deduplicate values (since byPath may alias cloud path -> local entry)
+  const uniqueEntries = Array.from(new Set(byPath.values()));
 
   _cache = {
     builtAt: now,
     key: cacheKey,
     faModule: runtime.faModule,
+    cloudEnabled: Boolean(services),
     folders: localRes.scanned.length > 0 ? localRes.scanned : foldersToScan,
-    entries: Array.from(byPath.values()),
+    entries: uniqueEntries,
+    byPath,
   };
   return _cache;
 }
 
 /**
- * Score and search FA token entries by multi-word query and optional size filter.
+ * Download a cloud FA token locally via FA Nexus's `NexusContentService.getFullURL`
+ * + `NexusDownloadManager.ensureLocal(..., { forceDownload: true })`.
+ */
+export async function ensureFaTokenLocal(game, entry) {
+  if (!entry) return { path: '', downloaded: false, warning: 'Missing token entry.' };
+  if (entry.localPath) {
+    return { path: entry.localPath, downloaded: false, warning: null };
+  }
+  if (entry.source === 'local' && entry.path) {
+    return { path: entry.path, downloaded: false, warning: null };
+  }
+  if (!entry._rawItem) {
+    return {
+      path: entry.path || '',
+      downloaded: false,
+      warning: null,
+    };
+  }
+
+  const services = await getFaNexusServices(game);
+  if (!services?.contentService || !services?.downloadManager) {
+    return {
+      path: '',
+      downloaded: false,
+      warning: `FA Nexus download service unavailable for cloud token "${entry.name}".`,
+    };
+  }
+
+  const { contentService, downloadManager } = services;
+  try {
+    // Check if already cached locally on disk
+    if (typeof downloadManager.getLocalPath === 'function') {
+      const existing = downloadManager.getLocalPath('tokens', entry._rawItem);
+      if (existing) {
+        entry.localPath = existing;
+        entry.source = 'local';
+        entry.path = existing;
+        return { path: existing, downloaded: false, warning: null };
+      }
+    }
+
+    // Read Patreon auth state from FA Nexus settings
+    let authState = '';
+    try {
+      const authData =
+        (typeof contentService._readAuthData === 'function'
+          ? contentService._readAuthData()
+          : null) || game?.settings?.get?.('fa-nexus', 'patreon_auth_data');
+      authState =
+        authData?.state ||
+        authData?.authState ||
+        authData?.access_token ||
+        authData?.token ||
+        '';
+    } catch (_) {}
+
+    const fullUrl = await contentService.getFullURL(
+      'tokens',
+      entry._rawItem,
+      authState,
+      { notifyTierRefusal: false },
+    );
+    if (!fullUrl) {
+      return {
+        path: '',
+        downloaded: false,
+        warning: `Could not resolve download URL for FA token "${entry.name}" (tier: ${entry.tier}).`,
+      };
+    }
+
+    const localPath = await downloadManager.ensureLocal(
+      'tokens',
+      entry._rawItem,
+      fullUrl,
+      { forceDownload: true },
+    );
+    if (!localPath) {
+      return {
+        path: '',
+        downloaded: false,
+        warning: `FA Nexus failed to download "${entry.name}" locally.`,
+      };
+    }
+
+    entry.localPath = localPath;
+    entry.source = 'local';
+    entry.path = localPath;
+    return { path: localPath, downloaded: true, warning: null };
+  } catch (err) {
+    return {
+      path: '',
+      downloaded: false,
+      warning: `Failed to download FA cloud token "${entry.name}": ${err?.message || err}`,
+    };
+  }
+}
+
+/**
+ * Score and search FA token entries (cloud + local) by multi-word query and optional size filter.
  */
 export async function searchFaTokens(game, options = {}) {
   const query = String(options.query || '').trim();
@@ -339,7 +540,6 @@ export async function searchFaTokens(game, options = {}) {
         }
       }
       if (matchedTerms === 0) continue;
-      // Strongly prefer entries matching ALL terms and local files
       if (matchedTerms === terms.length) score += 20;
       if (entry.source === 'local') score += 3;
       scored.push({ entry, score });
@@ -350,6 +550,7 @@ export async function searchFaTokens(game, options = {}) {
 
   return {
     faModule: index.faModule,
+    cloudEnabled: index.cloudEnabled,
     searchedFolders: index.folders,
     totalIndexed: index.entries.length,
     totalMatches: matches.length,
@@ -359,51 +560,123 @@ export async function searchFaTokens(game, options = {}) {
       folder: e.folder,
       gridSize: e.gridSize,
       source: e.source,
-      ...(e.cloudId ? { cloudId: e.cloudId } : {}),
+      tier: e.tier,
     })),
+    _entries: matches.slice(0, limit),
   };
 }
 
 /**
- * Resolve an FA token query or explicit path into `count` usable Foundry texture paths.
- * When `count > 1` and multiple matching variants exist, cycles through variants
- * so a group of tokens gets visual variety.
+ * Resolve an FA token query or explicit path into `count` local Foundry texture paths,
+ * downloading any cloud-only FA Nexus tokens on demand before returning.
  */
 export async function resolveFaTokenPaths(game, queryOrPath, count = 1, options = {}) {
   const raw = String(queryOrPath || '').trim();
-  if (!raw) return { paths: [], warning: null };
+  if (!raw) return { paths: [], downloadedCount: 0, warning: null };
 
-  // If it already looks like an explicit image file path, use it directly
+  const index = await getFaTokenIndex(game, { folder: options.folder });
+
+  // 1. Exact path match in index (handles cloud paths returned by search_fa_tokens!)
+  const exactKey = raw.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+  const exactEntry = index.byPath.get(exactKey);
+  if (exactEntry) {
+    const dl = await ensureFaTokenLocal(game, exactEntry);
+    if (!dl.path) {
+      return { paths: [], downloadedCount: 0, warning: dl.warning };
+    }
+    return {
+      paths: Array.from({ length: count }, () => dl.path),
+      downloadedCount: dl.downloaded ? 1 : 0,
+      warning: dl.warning,
+    };
+  }
+
+  // 2. Explicit local image file path not in FA index (e.g. icons/..., custom path)
   if (IMAGE_EXT_RE.test(raw)) {
     return {
       paths: Array.from({ length: count }, () => raw),
+      downloadedCount: 0,
       warning: null,
     };
   }
 
+  // 3. Keyword search across unified cloud + local FA index
   const res = await searchFaTokens(game, {
     query: raw,
-    limit: Math.max(10, count),
+    limit: Math.max(10, count * 2),
     folder: options.folder,
   });
 
-  if (!res.tokens || res.tokens.length === 0) {
+  const entries = res._entries || [];
+  if (entries.length === 0) {
     return {
       paths: [],
-      warning: `No FA token found matching "${raw}" (indexed ${res.totalIndexed} tokens across: ${res.searchedFolders.join(', ') || 'none'}).`,
+      downloadedCount: 0,
+      warning: `No FA token found matching "${raw}" (indexed ${res.totalIndexed} tokens; cloud=${res.cloudEnabled}).`,
     };
   }
 
-  // Prefer local tokens when available
-  const localFirst = [
-    ...res.tokens.filter((t) => t.source === 'local'),
-    ...res.tokens.filter((t) => t.source !== 'local'),
+  // Prefer already-local matches first, then cloud matches; cycle variants for count > 1
+  const ordered = [
+    ...entries.filter((e) => e.source === 'local'),
+    ...entries.filter((e) => e.source !== 'local'),
   ];
+
+  // Download at most `Math.min(count, ordered.length)` distinct variants
+  const uniqueToResolve = ordered.slice(0, Math.min(count, ordered.length));
+  const resolvedPaths = [];
+  const warnings = [];
+  let downloadedCount = 0;
+
+  for (const entry of uniqueToResolve) {
+    const dl = await ensureFaTokenLocal(game, entry);
+    if (dl.path) {
+      resolvedPaths.push(dl.path);
+      if (dl.downloaded) downloadedCount++;
+    } else if (dl.warning) {
+      warnings.push(dl.warning);
+    }
+  }
+
+  // If some variants failed (e.g. locked premium tier), try remaining entries
+  if (resolvedPaths.length === 0) {
+    for (const entry of ordered.slice(uniqueToResolve.length)) {
+      const dl = await ensureFaTokenLocal(game, entry);
+      if (dl.path) {
+        resolvedPaths.push(dl.path);
+        if (dl.downloaded) downloadedCount++;
+        break;
+      }
+    }
+  }
+
+  if (resolvedPaths.length === 0) {
+    return {
+      paths: [],
+      downloadedCount: 0,
+      warning: warnings[0] || `Could not download any FA token matching "${raw}".`,
+    };
+  }
 
   const picked = [];
   for (let i = 0; i < count; i++) {
-    picked.push(localFirst[i % localFirst.length].path);
+    picked.push(resolvedPaths[i % resolvedPaths.length]);
   }
 
-  return { paths: picked, warning: null };
+  return {
+    paths: picked,
+    downloadedCount,
+    warning: warnings.length > 0 && resolvedPaths.length < uniqueToResolve.length
+      ? warnings[0]
+      : null,
+  };
+}
+
+/**
+ * Test-only hook to inject mock FA Nexus services in unit tests.
+ */
+export function _setFaServicesForTest(services) {
+  _faServices = services;
+  _faServicesLoaded = Boolean(services);
+  _cache.builtAt = 0;
 }
