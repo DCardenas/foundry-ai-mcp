@@ -1674,6 +1674,76 @@ class McpAsgiMiddleware:
             filtered_headers.append((b"accept", b"application/json, text/event-stream"))
             scope = dict(scope, headers=filtered_headers)
 
+            if method == "POST":
+                req_chunks: list[bytes] = []
+                while True:
+                    msg = await receive()
+                    if msg.get("type") == "http.request":
+                        req_chunks.append(msg.get("body", b""))
+                        if not msg.get("more_body", False):
+                            break
+                    else:
+                        break
+                req_body = b"".join(req_chunks)
+
+                rpc_method = "?"
+                rpc_tool = ""
+                try:
+                    req_obj = json.loads(req_body.decode("utf-8"))
+                    if isinstance(req_obj, dict):
+                        rpc_method = str(req_obj.get("method", "?"))
+                        params = req_obj.get("params")
+                        if isinstance(params, dict) and params.get("name"):
+                            rpc_tool = f" tool={params['name']}"
+                except Exception:
+                    pass
+
+                sent_req = False
+
+                async def replay_receive():
+                    nonlocal sent_req
+                    if not sent_req:
+                        sent_req = True
+                        return {"type": "http.request", "body": req_body, "more_body": False}
+                    return await receive()
+
+                resp_status = 0
+                resp_chunks: list[bytes] = []
+
+                async def logging_send(message):
+                    nonlocal resp_status
+                    if message.get("type") == "http.response.start":
+                        resp_status = int(message.get("status", 0))
+                    elif message.get("type") == "http.response.body":
+                        resp_chunks.append(message.get("body", b""))
+                        if not message.get("more_body", False):
+                            raw_resp = b"".join(resp_chunks)
+                            detail = f"{len(raw_resp)}B"
+                            try:
+                                robj = json.loads(raw_resp.decode("utf-8"))
+                                if isinstance(robj, dict):
+                                    if "error" in robj:
+                                        detail = f"RPC_ERROR={robj['error']}"
+                                    elif isinstance(robj.get("result"), dict):
+                                        res = robj["result"]
+                                        if res.get("isError"):
+                                            first = (res.get("content") or [{}])[0]
+                                            detail = f"isError=True {str(first.get('text', ''))[:240]}"
+                                        elif "tools" in res:
+                                            detail = f"{len(res['tools'])} tools ({len(raw_resp)}B)"
+                                        else:
+                                            detail = f"ok ({len(raw_resp)}B)"
+                            except Exception:
+                                pass
+                            print(
+                                f"MCP RPC: {rpc_method}{rpc_tool} status={resp_status} -> {detail}",
+                                flush=True,
+                            )
+                    await send(message)
+
+                await self.app(scope, replay_receive, logging_send)
+                return
+
         await self.app(scope, receive, send)
 
 

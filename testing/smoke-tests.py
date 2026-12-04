@@ -155,8 +155,9 @@ def unwrap_tool_payload(rpc_response: dict[str, Any]) -> Any:
 
 
 def main() -> int:
+    default_env = Path(__file__).resolve().parent / ".env.test"
     parser = argparse.ArgumentParser(description="Smoke test Foundry VTT MCP tools locally.")
-    parser.add_argument("--env-file", default=".env.test", help="Path to local test env file (default: .env.test)")
+    parser.add_argument("--env-file", default=str(default_env), help="Path to local test env file (default: testing/.env.test)")
     parser.add_argument("--include-mutations", action="store_true", help="Also run state-changing/mutating tools")
     parser.add_argument("--timeout", type=float, default=30.0, help="HTTP timeout per request in seconds")
     args = parser.parse_args()
@@ -234,12 +235,17 @@ def main() -> int:
     )
 
     tools_list = step_call("tools/list", "tools/list", {})
+    raw_tools = (
+        tools_list.get("result", {}).get("tools", [])
+        if isinstance(tools_list.get("result"), dict)
+        else tools_list.get("tools", [])
+    )
     registered_names = [
-        t.get("name") for t in tools_list.get("tools", []) if isinstance(t, dict) and t.get("name")
+        t.get("name") for t in raw_tools if isinstance(t, dict) and t.get("name")
     ]
     print(f"[INFO] Registered tools ({len(registered_names)}): {', '.join(registered_names)}")
     unannotated = [
-        t.get("name") for t in tools_list.get("tools", []) if isinstance(t, dict) and not t.get("annotations")
+        t.get("name") for t in raw_tools if isinstance(t, dict) and not t.get("annotations")
     ]
     if unannotated:
         failures += 1
