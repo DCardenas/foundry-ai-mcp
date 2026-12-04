@@ -1,3 +1,4 @@
+import { resolveFaTokenPaths } from '../fa_helpers.js';
 import { findActor, findScene } from '../helpers.js';
 import { registerTool } from '../registry.js';
 import {
@@ -52,6 +53,23 @@ async function spawnTokens(game, payload = {}) {
       allWarnings.push(...warnings.map((w) => `${actor.name}: ${w}`));
     }
 
+    let resolvedImgs = [];
+    const requestedArt = spec.token_img ?? spec.fa_token ?? '';
+    if (requestedArt) {
+      const artRes = await resolveFaTokenPaths(game, requestedArt, count, {
+        folder: spec.fa_folder,
+      });
+      resolvedImgs = artRes.paths;
+      if (artRes.warning) {
+        allWarnings.push(`${actor.name}: ${artRes.warning}`);
+      }
+      if (spec.update_actor_token && resolvedImgs[0]) {
+        try {
+          await actor.update({ 'prototypeToken.texture.src': resolvedImgs[0] });
+        } catch (_) {}
+      }
+    }
+
     for (let i = 0; i < count; i++) {
       const pos = positions[i];
       const overrides = {
@@ -65,6 +83,9 @@ async function spawnTokens(game, payload = {}) {
         y: pos.y,
         hidden: Boolean(spec.hidden),
       };
+      if (resolvedImgs[i]) {
+        overrides.texture = { ...(proto.texture || {}), src: resolvedImgs[i] };
+      }
       if (spec.width !== undefined) overrides.width = tokW;
       if (spec.height !== undefined) overrides.height = tokH;
       if (spec.elevation !== undefined) overrides.elevation = Number(spec.elevation);
@@ -75,7 +96,7 @@ async function spawnTokens(game, payload = {}) {
         inplace: false,
       });
       tokenDocs.push(baseToken);
-      placementMeta.push({ room: pos.room });
+      placementMeta.push({ room: pos.room, img: resolvedImgs[i] || '' });
     }
   }
 
@@ -91,6 +112,7 @@ async function spawnTokens(game, payload = {}) {
         hidden: t.hidden,
       };
       if (placementMeta[idx]?.room) entry.room = placementMeta[idx].room;
+      if (placementMeta[idx]?.img) entry.img = placementMeta[idx].img;
       return entry;
     }),
   };

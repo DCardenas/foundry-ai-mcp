@@ -159,6 +159,7 @@ READ_ONLY_ACTIONS = {
     "list_scenes",
     "get_scene",
     "analyze_scene_layout",
+    "search_fa_tokens",
 }
 
 
@@ -512,7 +513,7 @@ def reference_scene_elements() -> str:
         "- `tokens` (update): `{'query': 'Name or ID', 'x': int, 'y': int, 'elevation': 0, 'rotation': 0, 'width': 1, 'height': 1, 'hidden': False, 'disposition': -1|0|1, 'new_name': str}`.\n\n"
         "## Smart Token Placement (`analyze_scene_layout`, `spawn_tokens`)\n"
         "- Call `analyze_scene_layout()` first to discover padding-aware playable bounds, wall-bounded rooms (`R1`, `R2`, ...) with note/drawing labels, doors, lighting, open spots, and an ASCII grid map.\n"
-        "- Each `spawn_tokens` entry supports: `{'actor': 'Name/ID', 'count': 1, 'room': 'R1 or label', 'near': 'Token/Note/Room/nw|n|ne|w|center|e|sw|s|se', 'x': int, 'y': int, 'distance_ft': 20, 'min_distance_ft': 10, 'max_distance_ft': 40, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'same_room': True, 'require_los': False, 'lighting': 'any'|'lit'|'dark', 'avoid_walls': True, 'avoid_overlap': True, 'snap_to_grid': True, 'hidden': False, 'name': str}`.\n"
+        "- Each `spawn_tokens` entry supports: `{'actor': 'Name/ID', 'count': 1, 'room': 'R1 or label', 'near': 'Token/Note/Room/nw|n|ne|w|center|e|sw|s|se', 'x': int, 'y': int, 'distance_ft': 20, 'min_distance_ft': 10, 'max_distance_ft': 40, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'same_room': True, 'require_los': False, 'lighting': 'any'|'lit'|'dark', 'avoid_walls': True, 'avoid_overlap': True, 'snap_to_grid': True, 'token_img': 'path.webp', 'fa_token': 'goblin archer', 'fa_folder': str, 'update_actor_token': False, 'hidden': False, 'name': str}`.\n"
     )
 
 
@@ -1093,13 +1094,37 @@ async def analyze_scene_layout(
     )
 
 
+@mcp.tool(annotations=READ_ONLY)
+async def search_fa_tokens(
+    query: str = "",
+    size: str = "",
+    folder: str = "",
+    limit: int = 15,
+    refresh: bool = False,
+) -> CallToolResult:
+    """Search Forgotten Adventures (FA Nexus / local token folders) token art by keyword and optional size (`tiny`|`small`|`medium`|`large`|`huge`|`gargantuan`). Pass returned `path` to `spawn_tokens` (`token_img`)."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "search_fa_tokens",
+            {
+                "query": query,
+                "size": size,
+                "folder": folder,
+                "limit": limit,
+                "refresh": refresh,
+            },
+            timeout=30.0,
+        )
+    )
+
+
 @mcp.tool(annotations=ADDITIVE)
 async def spawn_tokens(
     spawns: list[dict[str, Any]],
     scene_name_or_id: str = "",
 ) -> CallToolResult:
-    """Spawn tokens onto a scene (active scene if empty) with automatic grid-snapping and wall/overlap avoidance.
-    Each entry in `spawns`: `{'actor': 'Name/ID', 'count': 1, 'room': 'R1/label', 'near': 'Token/Note/quadrant', 'x': int, 'y': int, 'distance_ft': int, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'require_los': False, 'lighting': 'any'|'lit'|'dark', 'hidden': False, 'name': str}`.
+    """Spawn tokens onto a scene (active scene if empty) with automatic grid-snapping, wall/overlap avoidance, and optional FA token art.
+    Each entry in `spawns`: `{'actor': 'Name/ID', 'count': 1, 'room': 'R1/label', 'near': 'Token/Note/quadrant', 'x': int, 'y': int, 'distance_ft': int, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'token_img': 'path.webp', 'fa_token': 'goblin archer', 'hidden': False, 'name': str}`.
     """
     return to_tool_result(
         await execute_in_foundry(

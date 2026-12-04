@@ -37,7 +37,7 @@ Configure via environment variables or a local `.env` file (do not commit `.env`
 
 ## Exposed MCP Tools & Resources
 
-- **Scene & Combat:** `list_scenes`, `get_scene`, `analyze_scene_layout`, `capture_scene_snapshot`, `create_scene`, `update_scene`, `update_scene_elements`, `delete_scene`, `spawn_tokens`, `get_combat_tracker`, `manage_combat`
+- **Scene & Combat:** `list_scenes`, `get_scene`, `analyze_scene_layout`, `search_fa_tokens`, `capture_scene_snapshot`, `create_scene`, `update_scene`, `update_scene_elements`, `delete_scene`, `spawn_tokens`, `get_combat_tracker`, `manage_combat`
 - **Actors & Items:** `list_actors`, `get_actor_details`, `create_actor`, `update_actor`, `update_actor_items`, `set_actor_portrait`, `update_token_hp`, `create_item`, `upsert_faction`
 - **Compendiums & Journals:** `list_compendiums`, `manage_compendium_pack`, `update_compendium_entries`, `search_compendium`, `import_from_compendium`, `list_journals`, `read_journal`, `create_or_update_journal`
 - **Rolls, Tables & Chat:** `roll_dice`, `create_and_roll_table`, `send_chat_message`
