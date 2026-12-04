@@ -43,7 +43,7 @@ Configure via environment variables or a local `.env` file (do not commit `.env`
 - **Reference (`@mcp.tool` + `@mcp.resource`):** `get_reference` (for Gemini and clients without MCP Resources), `foundry://reference/dnd5e-schemas`, `foundry://reference/scene-elements`
 - **Prompts (`@mcp.prompt`):** `prep_encounter`, `session_recap`
 
-Every tool declares MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), failures are returned with `isError=true`, and `optimize_schemas_for_gemini(mcp)` strips Pydantic `title`, nullable `anyOf`, and `additionalProperties` from `tools/list` for clean Gemini function calling.
+Every tool declares MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), failures are returned with `isError=true`, and `optimize_schemas_for_gemini(mcp)` strips Pydantic `title` and unwraps nullable `anyOf` (while preserving `additionalProperties`) from `tools/list` for clean Gemini function calling.
 
 ## Bridge Execution Model
 

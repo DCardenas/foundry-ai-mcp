@@ -469,7 +469,7 @@ PATCH_FETCH = _hints(destructiveHint=False, idempotentHint=True)
 # Can overwrite content or delete documents.
 DESTRUCTIVE = _hints(openWorldHint=False)
 DESTRUCTIVE_IDEMPOTENT = _hints(idempotentHint=True, openWorldHint=False)
-DESTRUCTIVE_FETCH = _hints()
+DESTRUCTIVE_FETCH = _hints(destructiveHint=True)
 
 
 @mcp.resource("foundry://reference/dnd5e-schemas")
@@ -1377,7 +1377,7 @@ async def capture_scene_snapshot(
 
 
 def _clean_schema_for_gemini(node: Any) -> Any:
-    """Recursively strip Pydantic `title`, unwrap nullable `anyOf`, and drop `additionalProperties` for Gemini compatibility & token efficiency."""
+    """Recursively strip Pydantic `title` and unwrap nullable `anyOf` while preserving `additionalProperties` for Gemini compatibility."""
     if isinstance(node, list):
         return [_clean_schema_for_gemini(item) for item in node]
     if not isinstance(node, dict):
@@ -1385,7 +1385,7 @@ def _clean_schema_for_gemini(node: Any) -> Any:
 
     out: dict[str, Any] = {}
     for k, v in node.items():
-        if k == "title" or k == "additionalProperties":
+        if k == "title":
             continue
         out[k] = _clean_schema_for_gemini(v)
 
