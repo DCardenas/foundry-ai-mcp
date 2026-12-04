@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hashlib
+import html
 import ipaddress
 import json
 import os
@@ -21,7 +22,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 # --- Network & OAuth Configuration ---
 BASE_DIR = Path(__file__).resolve().parent
@@ -1312,12 +1313,17 @@ SNAPSHOT_URL_PREFIX = "/" + (os.getenv("SNAPSHOT_URL_PREFIX", "/mcp/snapshots").
 SNAPSHOT_CACHE: dict[str, dict[str, Any]] = {}
 
 
-def _store_snapshot(raw_bytes: bytes, mime_type: str) -> str:
-    """Cache snapshot bytes in memory with a 15-minute TTL and return its public URL."""
-    now = time.time()
-    expired = [k for k, v in SNAPSHOT_CACHE.items() if v["expires_at"] <= now]
+def _prune_expired_snapshots(now: float | None = None) -> float:
+    ts = time.time() if now is None else now
+    expired = [k for k, v in SNAPSHOT_CACHE.items() if v["expires_at"] <= ts]
     for k in expired:
         SNAPSHOT_CACHE.pop(k, None)
+    return ts
+
+
+def _store_snapshot(raw_bytes: bytes, mime_type: str, meta: dict[str, Any] | None = None) -> str:
+    """Cache snapshot bytes in memory with a 15-minute TTL and return its public URL."""
+    now = _prune_expired_snapshots()
 
     while len(SNAPSHOT_CACHE) >= SNAPSHOT_MAX_ITEMS:
         oldest_key = min(SNAPSHOT_CACHE, key=lambda k: SNAPSHOT_CACHE[k]["created_at"])
@@ -1325,11 +1331,17 @@ def _store_snapshot(raw_bytes: bytes, mime_type: str) -> str:
 
     ext = "png" if "png" in mime_type else "webp" if "webp" in mime_type else "jpg"
     filename = f"{secrets.token_urlsafe(24)}.{ext}"
+    m = meta or {}
     SNAPSHOT_CACHE[filename] = {
         "bytes": raw_bytes,
         "mime_type": mime_type,
         "created_at": now,
         "expires_at": now + SNAPSHOT_TTL_SECONDS,
+        "scene_name": str(m.get("sceneName") or "Scene"),
+        "mode": str(m.get("mode") or "scene"),
+        "width": m.get("imageWidth"),
+        "height": m.get("imageHeight"),
+        "grid_size": m.get("gridSize"),
     }
     return f"{PUBLIC_BASE_URL}{SNAPSHOT_URL_PREFIX}/{filename}"
 
@@ -1386,7 +1398,7 @@ async def capture_scene_snapshot(
 
     try:
         raw_bytes = base64.b64decode(image_b64)
-        snapshot_url = _store_snapshot(raw_bytes, mime_type)
+        snapshot_url = _store_snapshot(raw_bytes, mime_type, meta=res)
         scene_label = res.get("sceneName") or "Scene"
         res["snapshotUrl"] = snapshot_url
         res["markdownImage"] = f"![{scene_label} Snapshot]({snapshot_url})"
@@ -1442,10 +1454,134 @@ def optimize_schemas_for_gemini(server_inst: MCPServer) -> None:
 optimize_schemas_for_gemini(mcp)
 
 
+@mcp.custom_route("/mcp/snapshots", methods=["GET"])
+@mcp.custom_route("/mcp/snapshots/", methods=["GET"])
+@mcp.custom_route("/mcp/snapshots/index.html", methods=["GET"])
+@mcp.custom_route("/snapshots", methods=["GET"])
+@mcp.custom_route("/snapshots/", methods=["GET"])
+@mcp.custom_route("/snapshots/index.html", methods=["GET"])
+async def serve_snapshot_index(request: Request) -> Response:
+    now = _prune_expired_snapshots()
+    items = sorted(SNAPSHOT_CACHE.items(), key=lambda kv: kv[1]["created_at"], reverse=True)
+    prefix = SNAPSHOT_URL_PREFIX
+
+    cards_html: list[str] = []
+    for fname, entry in items:
+        scene_name = html.escape(str(entry.get("scene_name") or "Scene"))
+        mode = html.escape(str(entry.get("mode") or "scene"))
+        w = entry.get("width")
+        h = entry.get("height")
+        dims = f"{w}&times;{h}" if w and h else ""
+        size_kb = max(1, round(len(entry["bytes"]) / 1024))
+        rem_sec = max(0, int(entry["expires_at"] - now))
+        rem_label = f"{rem_sec // 60}m {rem_sec % 60:02d}s"
+        rel_url = f"{prefix}/{fname}"
+        abs_url = f"{PUBLIC_BASE_URL}{rel_url}"
+        md_val = html.escape(f"![{entry.get('scene_name') or 'Scene'} Snapshot]({abs_url})", quote=True)
+        abs_attr = html.escape(abs_url, quote=True)
+        rel_attr = html.escape(rel_url, quote=True)
+        meta_bits = " &middot; ".join(b for b in [mode, dims, f"{size_kb} KB", f"expires in {rem_label}"] if b)
+        cards_html.append(
+            f'<article class="card">'
+            f'<a class="thumb" href="{rel_attr}" data-full="{rel_attr}" data-title="{scene_name}">'
+            f'<img src="{rel_attr}" alt="{scene_name}" loading="lazy"></a>'
+            f'<div class="info"><div class="title">{scene_name}</div>'
+            f'<div class="meta">{meta_bits}</div>'
+            f'<div class="actions">'
+            f'<a class="btn" href="{rel_attr}" target="_blank" rel="noopener">Open</a>'
+            f'<button class="btn" type="button" data-copy="{abs_attr}">Copy URL</button>'
+            f'<button class="btn" type="button" data-copy="{md_val}">Copy Markdown</button>'
+            f'</div></div></article>'
+        )
+
+    body_content = (
+        f'<div class="grid">{"".join(cards_html)}</div>'
+        if cards_html
+        else '<div class="empty">No active scene snapshots in cache.<br>'
+        'Call <code>capture_scene_snapshot</code> from your AI client to capture the active Foundry VTT scene.</div>'
+    )
+
+    page = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Foundry VTT Scene Snapshots</title>
+<style>
+  :root {{ color-scheme: dark; --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }}
+  header {{ display:flex; align-items:center; justify-content:space-between; gap:12px; padding:16px 24px; border-bottom:1px solid var(--border); background:#0b1220; position:sticky; top:0; z-index:10; }}
+  h1 {{ margin:0; font-size:18px; font-weight:600; }}
+  .sub {{ color:var(--muted); font-size:13px; }}
+  main {{ max-width:1280px; margin:0 auto; padding:24px; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:18px; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }}
+  .thumb {{ display:block; background:#020617; aspect-ratio:16/10; overflow:hidden; }}
+  .thumb img {{ width:100%; height:100%; object-fit:contain; display:block; }}
+  .info {{ padding:12px 14px; display:flex; flex-direction:column; gap:8px; }}
+  .title {{ font-weight:600; font-size:15px; }}
+  .meta {{ font-size:12px; color:var(--muted); }}
+  .actions {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:4px; }}
+  .btn {{ background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; text-decoration:none; }}
+  .btn:hover {{ border-color:var(--accent); color:var(--accent); }}
+  .empty {{ text-align:center; color:var(--muted); padding:64px 20px; border:1px dashed var(--border); border-radius:12px; line-height:1.7; }}
+  code {{ background:#1e293b; padding:2px 6px; border-radius:4px; color:#e2e8f0; }}
+  #lightbox {{ position:fixed; inset:0; background:rgba(2,6,23,.92); display:none; align-items:center; justify-content:center; flex-direction:column; gap:12px; padding:24px; z-index:100; }}
+  #lightbox.open {{ display:flex; }}
+  #lightbox img {{ max-width:95vw; max-height:85vh; border-radius:8px; border:1px solid var(--border); }}
+  #lightbox .cap {{ color:var(--muted); font-size:14px; }}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Foundry VTT Scene Snapshots</h1>
+    <div class="sub">{len(items)} active (TTL {SNAPSHOT_TTL_SECONDS // 60}m, max {SNAPSHOT_MAX_ITEMS})</div>
+  </div>
+  <button class="btn" type="button" onclick="location.reload()">Refresh</button>
+</header>
+<main>{body_content}</main>
+<div id="lightbox" onclick="this.classList.remove('open')">
+  <img id="lb-img" src="" alt="">
+  <div id="lb-cap" class="cap"></div>
+</div>
+<script>
+  document.querySelectorAll('[data-copy]').forEach(btn => {{
+    btn.addEventListener('click', async () => {{
+      const orig = btn.textContent;
+      try {{ await navigator.clipboard.writeText(btn.dataset.copy); btn.textContent = 'Copied!'; }}
+      catch {{ btn.textContent = 'Copy failed'; }}
+      setTimeout(() => btn.textContent = orig, 1200);
+    }});
+  }});
+  const lb = document.getElementById('lightbox');
+  const lbImg = document.getElementById('lb-img');
+  const lbCap = document.getElementById('lb-cap');
+  document.querySelectorAll('.thumb').forEach(a => {{
+    a.addEventListener('click', e => {{
+      e.preventDefault();
+      lbImg.src = a.dataset.full;
+      lbCap.textContent = a.dataset.title;
+      lb.classList.add('open');
+    }});
+  }});
+  document.addEventListener('keydown', e => {{ if (e.key === 'Escape') lb.classList.remove('open'); }});
+</script>
+</body>
+</html>"""
+    return HTMLResponse(
+        content=page,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @mcp.custom_route("/mcp/snapshots/{filename}", methods=["GET"])
 @mcp.custom_route("/snapshots/{filename}", methods=["GET"])
 async def serve_snapshot(request: Request) -> Response:
     filename = request.path_params.get("filename", "")
+    if filename == "index.html":
+        return await serve_snapshot_index(request)
     entry = SNAPSHOT_CACHE.get(filename)
     now = time.time()
     if not entry or entry["expires_at"] <= now:
@@ -1652,9 +1788,8 @@ class McpAsgiMiddleware:
         path = scope.get("path", "")
         method = scope.get("method", "GET").upper()
 
-        is_mcp_rpc = path == "/mcp" or (
-            path.startswith("/mcp/") and not path.startswith("/mcp/snapshots/")
-        )
+        is_snapshot_path = path == "/mcp/snapshots" or path.startswith("/mcp/snapshots/")
+        is_mcp_rpc = (path == "/mcp" or path.startswith("/mcp/")) and not is_snapshot_path
         if is_mcp_rpc:
             auth = ""
             filtered_headers = []
