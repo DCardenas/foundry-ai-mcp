@@ -510,7 +510,6 @@ def reference_scene_elements() -> str:
         "- `notes`: `{'x': int, 'y': int, 'journal': 'Name or ID', 'page': 'Title or ID', 'label': str, 'icon': 'icons/svg/book.svg', 'icon_size': 40, 'text_color': '#ffffff', 'global': False}` (include `'id'` or `'query'` on update).\n"
         "- `drawings`: `{'x': int, 'y': int, 'width': 200, 'height': 80, 'shape_type': 'rectangle'|'ellipse'|'polygon', 'points': [...], 'text': str, 'font_size': 32, 'text_color': '#ffffff', 'stroke_color': '#ffffff', 'fill_color': '#000000', 'fill_alpha': 0.25, 'hidden': False}`.\n"
         "- `tiles`: `{'src': 'path/to/tile.webp', 'x': int, 'y': int, 'width': 200, 'height': 200, 'elevation': 0, 'overhead': False, 'rotation': 0, 'alpha': 1.0, 'hidden': False}`.\n"
-        "- `regions`: `{'name': 'Water', 'color': '#3b82f6', 'cell_range': 'A8:T15'}` or `'cell_polygon': ['H9','K9','L10','K12','H12']` or `'shapes': [{'type': 'rectangle'|'ellipse'|'polygon', ...}]` (include `'id'`/`'query'` on update).\n"
         "- `tokens` (update): `{'query': 'Name or ID', 'cell': 'H10', 'x': int, 'y': int, 'elevation': 0, 'rotation': 0, 'width': 1, 'height': 1, 'hidden': False, 'disposition': -1|0|1, 'new_name': str}`.\n\n"
         "## Smart Token Placement (`analyze_scene_layout`, `capture_scene_snapshot`, `spawn_tokens`)\n"
         "- Call `analyze_scene_layout()` first to discover playable bounds (`gridRange` like `A1:T15`), wall-bounded rooms (`R1`, `R2`, ...), Foundry Regions, named scene Tiles (boats/roofs/bridges), doors, lighting, and an ASCII grid map (`a-z` = regions).\n"
@@ -530,19 +529,6 @@ def prep_encounter(journal_name: str, party_level: int = 3, party_size: int = 4)
         "4. Call spawn_tokens using `region`/`avoid_regions`/`on_tile`/`cell`/`cell_range`/`room`/`near`/`formation` at sensible open grid positions (hidden=True), then verify placement if needed.\n"
         "5. Call manage_combat(action='create_encounter') with the spawned token names.\n"
         "Summarize the encounter difficulty and token placements. Ask before revealing hidden tokens."
-    )
-
-
-@mcp.prompt()
-def label_scene_regions(scene_name_or_id: str = "") -> str:
-    """Visually inspect a scene snapshot and auto-create Foundry Regions for terrain, water, boats, and open buildings."""
-    target = f"scene '{scene_name_or_id}'" if scene_name_or_id else "the active scene"
-    return (
-        f"Auto-label Foundry Scene Regions on {target} so future token placement is accurate.\n"
-        f"1. Call analyze_scene_layout(scene_name_or_id='{scene_name_or_id}') and capture_scene_snapshot(scene_name_or_id='{scene_name_or_id}') to inspect existing regions and the chessboard-labeled map (`A1`, `B2`, ...).\n"
-        "2. Identify major semantic areas that lack explicit walls: water/rivers/lava, boats/ships, piers/bridges, open buildings/tents, roads, rooftops, or hazard zones.\n"
-        "3. Call update_scene_elements(add={'regions': [...]}) using `cell_range` (e.g. `'H9:K11'`) or `cell_polygon` (e.g. `['A8','T8','T15','A15']`) with distinct colors and clear names. Do not duplicate existing regions.\n"
-        "4. Take a follow-up capture_scene_snapshot() so the GM can visually verify the new region outlines and tweak any edges if needed."
     )
 
 
@@ -1289,13 +1275,13 @@ async def update_scene_elements(
     add: dict[str, list[dict[str, Any]]] | None = None,
     update: dict[str, list[dict[str, Any]]] | None = None,
     remove: dict[str, list[str]] | None = None,
-    clear: list[Literal["walls", "lights", "notes", "drawings", "tiles", "regions"]] | None = None,
+    clear: list[Literal["walls", "lights", "notes", "drawings", "tiles"]] | None = None,
     delete_all_token_matches: bool = False,
 ) -> CallToolResult:
     """Batch-add, update, remove, or clear canvas elements on a scene (active scene if empty).
-    - `add`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`, `'regions'`.
-    - `update`: Keys `'walls'`, `'lights'`, `'notes'`, `'regions'`, `'tokens'` (include `'id'` or `'query'`).
-    - `remove`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`, `'regions'`, `'tokens'` (IDs or names).
+    - `add`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`.
+    - `update`: Keys `'walls'`, `'lights'`, `'notes'`, `'tokens'` (include `'id'` or `'query'`).
+    - `remove`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`, `'tokens'` (IDs or names).
     """
     to_add = add or {}
     to_upd = update or {}
@@ -1325,10 +1311,6 @@ async def update_scene_elements(
                 "tiles_to_add": to_add.get("tiles", []),
                 "tiles_to_remove": to_rem.get("tiles", []),
                 "clear_all_tiles": "tiles" in clear_set,
-                "regions_to_add": to_add.get("regions", []),
-                "regions_to_update": to_upd.get("regions", []),
-                "regions_to_remove": to_rem.get("regions", []),
-                "clear_all_regions": "regions" in clear_set,
                 "tokens_to_update": to_upd.get("tokens", []),
                 "tokens_to_remove": to_rem.get("tokens", []),
                 "delete_all_token_matches": delete_all_token_matches,
