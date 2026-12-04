@@ -3,15 +3,31 @@ import { bridgeFetch } from '../bridge_client.js';
 
 let lastPollOkAt = null;
 
+export function ensureStatusStack() {
+  let stack = document.getElementById('ai-companion-status-stack');
+  if (stack) return stack;
+
+  stack = document.createElement('div');
+  stack.id = 'ai-companion-status-stack';
+
+  const playersEl = document.getElementById('players');
+  if (playersEl?.parentElement) {
+    playersEl.parentElement.insertBefore(stack, playersEl);
+  } else {
+    document.body.appendChild(stack);
+  }
+  return stack;
+}
+
 export function mountBridgeStatusIndicator() {
   if (!game.user?.isGM) return;
   if (document.getElementById('ai-companion-bridge-status')) return;
 
   const badge = document.createElement('div');
   badge.id = 'ai-companion-bridge-status';
-  badge.className = 'ai-bridge-badge is-connecting';
+  badge.className = 'ai-status-pill ai-bridge-badge is-connecting';
   badge.innerHTML = `
-    <span class="ai-bridge-dot"></span>
+    <span class="ai-status-dot ai-bridge-dot"></span>
     <span class="ai-bridge-label">MCP Bridge: Connecting...</span>
   `;
   badge.title = 'Click to test MCP bridge health';
@@ -31,12 +47,8 @@ export function mountBridgeStatusIndicator() {
     }
   });
 
-  const playersEl = document.getElementById('players');
-  if (playersEl?.parentElement) {
-    playersEl.parentElement.insertBefore(badge, playersEl);
-  } else {
-    document.body.appendChild(badge);
-  }
+  const stack = ensureStatusStack();
+  stack.appendChild(badge);
 }
 
 export function setBridgeStatus(state, detail = '') {

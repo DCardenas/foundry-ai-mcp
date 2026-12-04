@@ -1,11 +1,14 @@
 import { BRIDGE_URL } from './bridge_url.js';
 import { bridgeFetch, registerBridgeSettings } from './bridge_client.js';
+import { ObsClient, registerObsSettings } from './obs_client.js';
 import { getTool } from './tools/index.js';
 import { mountBridgeStatusIndicator, setBridgeStatus } from './ui/badge.js';
+import { mountObsStatusIndicator, setObsStatus } from './ui/obs_badge.js';
 
 let isPolling = false;
 // Mutating commands run strictly in arrival order; read-only commands run concurrently.
 let writeChain = Promise.resolve();
+let obsClient = null;
 
 /** Only one GM client should consume bridge commands, otherwise multiple tabs split the queue. */
 function isPrimaryGM() {
@@ -94,11 +97,17 @@ async function pollBridgeLoop() {
 
 Hooks.once('init', () => {
   registerBridgeSettings();
+  registerObsSettings(() => {
+    if (obsClient) obsClient.start();
+  });
 });
 
 Hooks.once('ready', () => {
   if (!game.user?.isGM) return;
   mountBridgeStatusIndicator();
+  obsClient = new ObsClient((state) => setObsStatus(state));
+  mountObsStatusIndicator(obsClient);
+  obsClient.start();
   pollBridgeLoop();
 });
 

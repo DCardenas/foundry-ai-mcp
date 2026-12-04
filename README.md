@@ -53,6 +53,14 @@ Every tool declares MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `i
 - Only the active GM (`game.users.activeGM`) consumes commands, so multiple GM tabs don't split the queue.
 - Commands expire with their tool timeout and are never executed after the MCP call has already failed.
 
+## OBS Recording & Streaming Indicator
+
+The GM browser module also includes a compact OBS status badge stacked above the MCP Bridge pill (visible to GMs only). It connects directly from the GM's browser to OBS Studio's built-in **obs-websocket v5** server (`ws://127.0.0.1:4455`), displaying real-time recording status (with an active elapsed timer), Twitch/streaming `LIVE` status, and one-click **Start** / confirmed **Stop** recording controls.
+
+**Setup:**
+1. In OBS Studio (v28+), open **Tools → WebSocket Server Settings** and check **Enable WebSocket server** (default port `4455`).
+2. In Foundry VTT, open **Game Settings → Configure Settings → AI Game Master Companion** and configure **OBS Status Indicator**, **OBS WebSocket URL**, and (if enabled in OBS) **OBS WebSocket Password** (stored client-side in your browser only).
+
 ## Operations & Troubleshooting
 
 - **Service Logs (filtering out poll traffic):**
