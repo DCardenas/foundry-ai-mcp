@@ -1102,6 +1102,43 @@ export async function refreshSceneThumbnail(scene) {
   } catch (_) {}
 }
 
+const TOKEN_DISPLAY_MODE_MAP = {
+  0: 0,
+  none: 0,
+  never: 0,
+  10: 10,
+  control: 10,
+  whencontrolled: 10,
+  20: 20,
+  ownerhover: 20,
+  hoveredbyowner: 20,
+  30: 30,
+  hover: 30,
+  hoveredbyanyone: 30,
+  anyone: 30,
+  40: 40,
+  owner: 40,
+  alwaysforowner: 40,
+  50: 50,
+  always: 50,
+  alwaysforeveryone: 50,
+  everyone: 50,
+};
+
+export function normalizeTokenDisplayMode(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw === 'number' && TOKEN_DISPLAY_MODE_MAP[raw] !== undefined) {
+    return TOKEN_DISPLAY_MODE_MAP[raw];
+  }
+  const key = String(raw)
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  return TOKEN_DISPLAY_MODE_MAP[key] !== undefined
+    ? TOKEN_DISPLAY_MODE_MAP[key]
+    : null;
+}
+
 export function serializeSceneToken(t) {
   const out = {
     id: t.id,

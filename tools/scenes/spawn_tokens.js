@@ -1,5 +1,5 @@
 import { resolveFaTokenPaths } from '../fa_helpers.js';
-import { findActor, findScene } from '../helpers.js';
+import { findActor, findScene, normalizeTokenDisplayMode } from '../helpers.js';
 import { registerTool } from '../registry.js';
 import {
   buildOccupiedSet,
@@ -103,6 +103,23 @@ async function spawnTokens(game, payload = {}) {
       if (spec.elevation !== undefined) overrides.elevation = Number(spec.elevation);
       if (spec.rotation !== undefined) overrides.rotation = Number(spec.rotation);
       if (spec.disposition !== undefined) overrides.disposition = Number(spec.disposition);
+
+      const explicitDisplayName = normalizeTokenDisplayMode(
+        spec.display_name ?? spec.displayName,
+      );
+      if (explicitDisplayName !== null) {
+        overrides.displayName = explicitDisplayName;
+      } else if (Number(proto.displayName ?? 0) < 30) {
+        // Default to HOVER (30 = "Hovered by Anyone") so players can see token names on hover
+        overrides.displayName = 30;
+      }
+
+      const explicitDisplayBars = normalizeTokenDisplayMode(
+        spec.display_bars ?? spec.displayBars,
+      );
+      if (explicitDisplayBars !== null) {
+        overrides.displayBars = explicitDisplayBars;
+      }
 
       const baseToken = foundry.utils.mergeObject(proto, overrides, {
         inplace: false,

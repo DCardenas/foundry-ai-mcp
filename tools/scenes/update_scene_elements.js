@@ -1,5 +1,6 @@
 import {
   findScene,
+  normalizeTokenDisplayMode,
   prepareLightDocumentData,
   prepareNoteDocumentData,
   prepareWallDocumentData,
@@ -338,34 +339,51 @@ async function updateSceneElements(game, payload = {}) {
       const tokenBounds = getSceneBounds(scene);
       const tokenPatches = [];
       for (const spec of payload.tokens_to_update) {
-        const tok = findEmbeddedToken(scene, spec.id ?? spec._id ?? spec.query);
-        if (!tok) {
+        const rawTarget = String(spec.id ?? spec._id ?? spec.query ?? '').trim();
+        const isWildcard = rawTarget === '*' || rawTarget.toLowerCase() === 'all';
+        const targets = isWildcard
+          ? Array.from(scene.tokens || [])
+          : [findEmbeddedToken(scene, rawTarget)].filter(Boolean);
+        if (targets.length === 0) {
+          if (isWildcard) continue;
           return {
             error: `Token not found on scene "${scene.name}": ${spec.id ?? spec.query}`,
           };
         }
-        const patch = { _id: tok.id };
+
+        const basePatch = {};
         if (spec.cell) {
           const parsed = parseCellLabel(spec.cell);
           if (!parsed) {
             return { error: `Invalid cell label for token update: ${spec.cell}` };
           }
           const pos = cellToWorld(tokenBounds, parsed.col, parsed.row);
-          patch.x = pos.x;
-          patch.y = pos.y;
+          basePatch.x = pos.x;
+          basePatch.y = pos.y;
         }
-        if (spec.x !== undefined) patch.x = Number(spec.x);
-        if (spec.y !== undefined) patch.y = Number(spec.y);
-        if (spec.elevation !== undefined) patch.elevation = Number(spec.elevation);
-        if (spec.rotation !== undefined) patch.rotation = Number(spec.rotation);
-        if (spec.hidden !== undefined) patch.hidden = Boolean(spec.hidden);
-        if (spec.disposition !== undefined) patch.disposition = Number(spec.disposition);
-        if (spec.width !== undefined) patch.width = Number(spec.width);
-        if (spec.height !== undefined) patch.height = Number(spec.height);
+        if (spec.x !== undefined) basePatch.x = Number(spec.x);
+        if (spec.y !== undefined) basePatch.y = Number(spec.y);
+        if (spec.elevation !== undefined) basePatch.elevation = Number(spec.elevation);
+        if (spec.rotation !== undefined) basePatch.rotation = Number(spec.rotation);
+        if (spec.hidden !== undefined) basePatch.hidden = Boolean(spec.hidden);
+        if (spec.disposition !== undefined) basePatch.disposition = Number(spec.disposition);
+        if (spec.width !== undefined) basePatch.width = Number(spec.width);
+        if (spec.height !== undefined) basePatch.height = Number(spec.height);
         if (spec.name !== undefined || spec.new_name !== undefined) {
-          patch.name = String(spec.new_name ?? spec.name);
+          basePatch.name = String(spec.new_name ?? spec.name);
         }
-        tokenPatches.push(patch);
+        const displayName = normalizeTokenDisplayMode(
+          spec.display_name ?? spec.displayName,
+        );
+        if (displayName !== null) basePatch.displayName = displayName;
+        const displayBars = normalizeTokenDisplayMode(
+          spec.display_bars ?? spec.displayBars,
+        );
+        if (displayBars !== null) basePatch.displayBars = displayBars;
+
+        for (const tok of targets) {
+          tokenPatches.push({ _id: tok.id, ...basePatch });
+        }
       }
       if (tokenPatches.length > 0) {
         await scene.updateEmbeddedDocuments('Token', tokenPatches);
