@@ -87,6 +87,13 @@ async function spawnTokens(game, payload = {}) {
       };
       if (resolvedImgs[i]) {
         overrides.texture = { ...(proto.texture || {}), src: resolvedImgs[i] };
+        // Keep top-down FA art cleanly rendered even if the actor has Dynamic Token Ring enabled
+        if (proto.ring?.enabled) {
+          overrides.ring = {
+            ...proto.ring,
+            enabled: false,
+          };
+        }
       }
       if (spec.width !== undefined) overrides.width = tokW;
       if (spec.height !== undefined) overrides.height = tokH;

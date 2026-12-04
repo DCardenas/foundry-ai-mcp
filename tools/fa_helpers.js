@@ -134,12 +134,23 @@ export function discoverFaRuntime(game) {
     } catch (_) {}
   }
 
+  let hasPatreonAuth = false;
+  if (primary?.id === 'fa-nexus') {
+    try {
+      const auth = game.settings.get('fa-nexus', 'patreon_auth_data');
+      hasPatreonAuth = Boolean(
+        auth && (auth.authenticated || auth.state || auth.access_token || auth.token),
+      );
+    } catch (_) {}
+  }
+
   return {
     faModule: primary
       ? { id: primary.id, title: primary.title, version: primary.version }
       : null,
     moduleInstance: primary,
     cloudTokensEnabled,
+    hasPatreonAuth,
     configuredFolders: Array.from(folderSet),
   };
 }
@@ -411,6 +422,7 @@ export async function getFaTokenIndex(game, options = {}) {
     key: cacheKey,
     faModule: runtime.faModule,
     cloudEnabled: Boolean(services),
+    hasPatreonAuth: runtime.hasPatreonAuth,
     folders: localRes.scanned.length > 0 ? localRes.scanned : foldersToScan,
     entries: uniqueEntries,
     byPath,
@@ -569,6 +581,9 @@ export async function searchFaTokens(game, options = {}) {
       if (matchedTerms === terms.length) score += 20;
       if (entry.source === 'local') score += 3;
       if (entry.mainColor) score += 4;
+      if (!index.hasPatreonAuth && entry.source === 'cloud' && entry.tier === 'premium') {
+        score -= 15;
+      }
       scored.push({ entry, score });
     }
     scored.sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name));

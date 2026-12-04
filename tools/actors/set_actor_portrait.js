@@ -1,3 +1,4 @@
+import { resolveFaTokenPaths } from '../fa_helpers.js';
 import { findActor, uploadPortraitBase64 } from '../helpers.js';
 import { registerTool } from '../registry.js';
 
@@ -21,10 +22,25 @@ async function setActorPortrait(game, payload = {}) {
     return { error: 'No portrait image data or path provided.' };
   }
 
+  // If imagePath matches an FA Nexus cloud token path, download it locally first
+  let downloadedFa = false;
+  if (!payload.image_base64) {
+    const faRes = await resolveFaTokenPaths(game, imagePath, 1);
+    if (faRes.paths?.[0]) {
+      imagePath = faRes.paths[0];
+      downloadedFa = faRes.downloadedCount > 0;
+    } else if (faRes.warning) {
+      return { error: faRes.warning };
+    }
+  }
+
   const updateTokenImage = payload.update_token_image !== false;
   const updateData = { img: imagePath };
   if (updateTokenImage) {
     updateData['prototypeToken.texture.src'] = imagePath;
+    if (actor.prototypeToken?.ring?.enabled) {
+      updateData['prototypeToken.ring.subject.texture'] = imagePath;
+    }
   }
 
   await actor.update(updateData);
@@ -35,7 +51,11 @@ async function setActorPortrait(game, payload = {}) {
       (t) => t.actorId === actor.id,
     );
     for (const tok of sceneTokens) {
-      await tok.update({ 'texture.src': imagePath });
+      const tokUpdate = { 'texture.src': imagePath };
+      if (tok.ring?.enabled) {
+        tokUpdate['ring.subject.texture'] = imagePath;
+      }
+      await tok.update(tokUpdate);
       updatedSceneTokens++;
     }
   }
@@ -45,6 +65,7 @@ async function setActorPortrait(game, payload = {}) {
     name: actor.name,
     img: actor.img,
     imagePath,
+    ...(downloadedFa ? { downloadedFromFaNexus: true } : {}),
     updatedPrototypeToken: updateTokenImage,
     updatedSceneTokens,
   };
