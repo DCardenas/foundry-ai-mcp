@@ -187,6 +187,8 @@ function parseTokenMetadata(filePath, source = 'local', extra = {}) {
     gridSize,
     source,
     tier: extra.tier || (source === 'local' ? 'local' : 'free'),
+    mainColor: extra.mainColor !== undefined ? Boolean(extra.mainColor) : true,
+    ...(extra.cloudId ? { cloudId: extra.cloudId } : {}),
     ...(extra.localPath ? { localPath: extra.localPath } : {}),
     ...(extra.rawItem ? { _rawItem: extra.rawItem } : {}),
     _searchText: searchText,
@@ -263,11 +265,11 @@ async function collectFaCloudEntries(game, services, forceRefresh = false) {
     if (forceRefresh) {
       await contentService.sync('tokens');
     }
-    const res = await contentService.list('tokens', { limit: MAX_INDEXED_FILES });
+    const res = await contentService.list('tokens');
     items = extractCloudItemsArray(res);
     if (items.length === 0 && !forceRefresh) {
       await contentService.sync('tokens');
-      const res2 = await contentService.list('tokens', { limit: MAX_INDEXED_FILES });
+      const res2 = await contentService.list('tokens');
       items = extractCloudItemsArray(res2);
     }
   } catch (err) {
@@ -277,8 +279,21 @@ async function collectFaCloudEntries(game, services, forceRefresh = false) {
 
   const out = [];
   for (const item of items) {
+    const ext =
+      item?.selected_source?.ext ||
+      (item?.selected_source?.format ? `.${item.selected_source.format}` : '.webp');
+    const idWithExt = item?.id
+      ? IMAGE_EXT_RE.test(String(item.id))
+        ? String(item.id)
+        : `${item.id}${ext}`
+      : '';
     const rawPath =
-      item?.file_path ?? item?.path ?? item?.relative_path ?? item?.filename ?? '';
+      item?.file_path ??
+      item?.path ??
+      item?.relative_path ??
+      idWithExt ??
+      item?.filename ??
+      '';
     if (!rawPath) continue;
 
     let localPath = '';
@@ -291,8 +306,17 @@ async function collectFaCloudEntries(game, services, forceRefresh = false) {
     const tier = String(item?.tier || 'free').toLowerCase();
     const displayName = item?.display_name ?? item?.name ?? '';
     const folder = item?.folder ?? item?.path_prefix ?? undefined;
+    const gridFromArr = Array.isArray(item?.grid) ? Number(item.grid[0] || 0) : 0;
     const gridSize =
-      Number(item?.grid_width || item?.gridWidth || item?.width || item?.size || 0) || 0;
+      gridFromArr ||
+      Number(item?.grid_width || item?.gridWidth || item?.width || 0) ||
+      0;
+    const extraTags = [
+      ...(Array.isArray(item?.tags) ? item.tags : []),
+      item?.creature_type,
+      item?.size,
+      item?.variant,
+    ].filter(Boolean);
 
     out.push(
       parseTokenMetadata(localPath || rawPath, localPath ? 'local' : 'cloud', {
@@ -301,7 +325,9 @@ async function collectFaCloudEntries(game, services, forceRefresh = false) {
         folder,
         gridSize,
         tier,
-        tags: item?.tags,
+        tags: extraTags,
+        mainColor: Boolean(item?.color?.main),
+        cloudId: item?.id ? String(item.id) : undefined,
         localPath: localPath || undefined,
         rawItem: item,
       }),
@@ -368,13 +394,13 @@ export async function getFaTokenIndex(game, options = {}) {
   for (const e of cloudEntries) {
     const pKey = e.path.toLowerCase();
     const existing = byPath.get(pKey) || byStem.get(e._stemLower);
+    const target = existing || e;
     if (existing) {
       if (!existing._rawItem && e._rawItem) existing._rawItem = e._rawItem;
       if (e.tier && existing.tier === 'local') existing.tier = e.tier;
-      byPath.set(pKey, existing);
-    } else {
-      byPath.set(pKey, e);
     }
+    byPath.set(pKey, target);
+    if (e.cloudId) byPath.set(e.cloudId.toLowerCase(), target);
   }
 
   // Deduplicate values (since byPath may alias cloud path -> local entry)
@@ -542,6 +568,7 @@ export async function searchFaTokens(game, options = {}) {
       if (matchedTerms === 0) continue;
       if (matchedTerms === terms.length) score += 20;
       if (entry.source === 'local') score += 3;
+      if (entry.mainColor) score += 4;
       scored.push({ entry, score });
     }
     scored.sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name));
