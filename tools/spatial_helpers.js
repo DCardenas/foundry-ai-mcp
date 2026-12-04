@@ -3,6 +3,8 @@
  * placement helpers for Foundry VTT scenes (v14, square/gridless/hex fallback).
  */
 
+import { getRegionShapeBounds } from './helpers.js';
+
 const EPS = 1e-6;
 
 export function getSceneBounds(scene) {
@@ -293,6 +295,319 @@ export function footprintOccupied(occupied, col, row, tokW, tokH) {
   return false;
 }
 
+export function pointInRegionShape(shape, x, y) {
+  if (!shape || typeof shape !== 'object') return false;
+  const type = String(shape.type || '').toLowerCase();
+
+  if (type === 'rectangle') {
+    const sx = Number(shape.x || 0);
+    const sy = Number(shape.y || 0);
+    const sw = Number(shape.width || 0);
+    const sh = Number(shape.height || 0);
+    if (sw <= 0 || sh <= 0) return false;
+    let lx = x;
+    let ly = y;
+    const rot = Number(shape.rotation || 0);
+    if (rot) {
+      const cx = sx + sw / 2;
+      const cy = sy + sh / 2;
+      const rad = (-rot * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const dx = x - cx;
+      const dy = y - cy;
+      lx = cx + dx * cos - dy * sin;
+      ly = cy + dx * sin + dy * cos;
+    }
+    return (
+      lx >= sx - EPS &&
+      lx <= sx + sw + EPS &&
+      ly >= sy - EPS &&
+      ly <= sy + sh + EPS
+    );
+  }
+
+  if (type === 'ellipse') {
+    const cx = Number(shape.x || 0);
+    const cy = Number(shape.y || 0);
+    const rx = Number(shape.radiusX || 0);
+    const ry = Number(shape.radiusY || 0);
+    if (rx <= 0 || ry <= 0) return false;
+    let dx = x - cx;
+    let dy = y - cy;
+    const rot = Number(shape.rotation || 0);
+    if (rot) {
+      const rad = (-rot * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const rxDx = dx * cos - dy * sin;
+      const ryDy = dx * sin + dy * cos;
+      dx = rxDx;
+      dy = ryDy;
+    }
+    return (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1 + EPS;
+  }
+
+  if (type === 'circle') {
+    const cx = Number(shape.x || 0);
+    const cy = Number(shape.y || 0);
+    const r = Number(shape.radius || 0);
+    if (r <= 0) return false;
+    const dx = x - cx;
+    const dy = y - cy;
+    return dx * dx + dy * dy <= r * r + EPS;
+  }
+
+  if (type === 'polygon' && Array.isArray(shape.points) && shape.points.length >= 6) {
+    const pts = shape.points;
+    const n = Math.floor(pts.length / 2);
+    let inside = false;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const xi = Number(pts[i * 2]);
+      const yi = Number(pts[i * 2 + 1]);
+      const xj = Number(pts[j * 2]);
+      const yj = Number(pts[j * 2 + 1]);
+      if (
+        Math.abs(orient(xi, yi, xj, yj, x, y)) <= EPS &&
+        onSegment(xi, yi, xj, yj, x, y)
+      ) {
+        return true;
+      }
+      const intersect =
+        yi > y !== yj > y &&
+        x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  return false;
+}
+
+export function pointInRegion(regionObj, x, y) {
+  if (!regionObj) return false;
+  const rb = regionObj.rawBounds;
+  if (rb && (x < rb.minX - EPS || x > rb.maxX + EPS || y < rb.minY - EPS || y > rb.maxY + EPS)) {
+    return false;
+  }
+  const shapes = regionObj.shapes || [];
+  let inSolid = false;
+  for (const s of shapes) {
+    if (!s.hole && pointInRegionShape(s, x, y)) {
+      inSolid = true;
+      break;
+    }
+  }
+  if (!inSolid) return false;
+  for (const s of shapes) {
+    if (s.hole && pointInRegionShape(s, x, y)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function footprintInsideRegion(bounds, col, row, tokW, tokH, regionObj, strictFootprint = true) {
+  const g = bounds.gridSize;
+  const cx = bounds.sceneX + (col + tokW / 2) * g;
+  const cy = bounds.sceneY + (row + tokH / 2) * g;
+  if (!pointInRegion(regionObj, cx, cy)) return false;
+  if (!strictFootprint) return true;
+  const cw = Math.max(1, Math.ceil(tokW));
+  const ch = Math.max(1, Math.ceil(tokH));
+  if (cw === 1 && ch === 1) return true;
+  for (let dc = 0; dc < cw; dc++) {
+    for (let dr = 0; dr < ch; dr++) {
+      const px = bounds.sceneX + (col + dc + 0.5) * g;
+      const py = bounds.sceneY + (row + dr + 0.5) * g;
+      if (!pointInRegion(regionObj, px, py)) return false;
+    }
+  }
+  return true;
+}
+
+export function footprintOverlapsRegion(bounds, col, row, tokW, tokH, regionObj) {
+  const g = bounds.gridSize;
+  const x0 = bounds.sceneX + col * g;
+  const y0 = bounds.sceneY + row * g;
+  const w = tokW * g;
+  const h = tokH * g;
+  const rb = regionObj?.rawBounds;
+  if (rb && (x0 + w < rb.minX - EPS || x0 > rb.maxX + EPS || y0 + h < rb.minY - EPS || y0 > rb.maxY + EPS)) {
+    return false;
+  }
+  const cx = x0 + w / 2;
+  const cy = y0 + h / 2;
+  if (pointInRegion(regionObj, cx, cy)) return true;
+  const insetX = Math.min(w * 0.25, g * 0.22);
+  const insetY = Math.min(h * 0.25, g * 0.22);
+  const samplePoints = [
+    [x0 + insetX, y0 + insetY],
+    [x0 + w - insetX, y0 + insetY],
+    [x0 + insetX, y0 + h - insetY],
+    [x0 + w - insetX, y0 + h - insetY],
+  ];
+  for (const [px, py] of samplePoints) {
+    if (pointInRegion(regionObj, px, py)) return true;
+  }
+  return false;
+}
+
+export function extractSceneRegions(scene, bounds, walls, occupied, roomAtPoint) {
+  const regions = [];
+  const rawList = Array.from(scene.regions || []);
+  if (rawList.length === 0) return regions;
+
+  const g = bounds.gridSize;
+  for (const r of rawList) {
+    const shapes = Array.from(r.shapes || []).filter((s) => s && s.type);
+    if (shapes.length === 0) continue;
+
+    const solidShapes = shapes.filter((s) => !s.hole);
+    const boundShapes = solidShapes.length > 0 ? solidShapes : shapes;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const s of boundShapes) {
+      const sb = getRegionShapeBounds(s);
+      if (!sb) continue;
+      if (sb.minX < minX) minX = sb.minX;
+      if (sb.minY < minY) minY = sb.minY;
+      if (sb.maxX > maxX) maxX = sb.maxX;
+      if (sb.maxY > maxY) maxY = sb.maxY;
+    }
+    if (!Number.isFinite(minX)) continue;
+
+    const rawBounds = { minX, minY, maxX, maxY };
+    const regionBounds = {
+      x: Math.round(minX),
+      y: Math.round(minY),
+      width: Math.round(maxX - minX),
+      height: Math.round(maxY - minY),
+    };
+
+    const tempObj = { shapes, rawBounds };
+
+    // Sample grid cells clipped to this region's bounding box
+    const cStart = Math.max(0, Math.floor((minX - bounds.sceneX) / g));
+    const cEnd = Math.min(bounds.cols - 1, Math.floor((maxX - bounds.sceneX) / g));
+    const rStart = Math.max(0, Math.floor((minY - bounds.sceneY) / g));
+    const rEnd = Math.min(bounds.rows - 1, Math.floor((maxY - bounds.sceneY) / g));
+    const spanCells = Math.max(1, (cEnd - cStart + 1) * (rEnd - rStart + 1));
+    const step = spanCells > 4000 ? Math.max(2, Math.ceil(Math.sqrt(spanCells / 2500))) : 1;
+
+    const allCells = [];
+    const openCells = [];
+    const roomSet = new Set();
+    let sumX = 0;
+    let sumY = 0;
+
+    for (let row = rStart; row <= rEnd; row += step) {
+      for (let col = cStart; col <= cEnd; col += step) {
+        const cx = bounds.sceneX + (col + 0.5) * g;
+        const cy = bounds.sceneY + (row + 0.5) * g;
+        if (!pointInRegion(tempObj, cx, cy)) continue;
+        const cell = {
+          col,
+          row,
+          x: bounds.sceneX + col * g,
+          y: bounds.sceneY + row * g,
+          cx,
+          cy,
+        };
+        allCells.push(cell);
+        sumX += cx;
+        sumY += cy;
+        const rid = roomAtPoint ? roomAtPoint(cx, cy) : null;
+        if (rid) roomSet.add(rid);
+        if (
+          !occupied.has(`${col},${row}`) &&
+          !footprintBlockedByWalls(bounds, col, row, 1, 1, walls)
+        ) {
+          openCells.push(cell);
+        }
+      }
+    }
+
+    const avgX = allCells.length > 0 ? sumX / allCells.length : (minX + maxX) / 2;
+    const avgY = allCells.length > 0 ? sumY / allCells.length : (minY + maxY) / 2;
+
+    const pool = openCells.length > 0 ? openCells : allCells;
+    let centerSpot = null;
+    if (pool.length > 0) {
+      pool.sort((a, b) => {
+        const da = (a.cx - avgX) ** 2 + (a.cy - avgY) ** 2;
+        const db = (b.cx - avgX) ** 2 + (b.cy - avgY) ** 2;
+        return da - db;
+      });
+      centerSpot = { x: pool[0].x, y: pool[0].y };
+    } else {
+      const snapped = worldToCell(bounds, avgX, avgY);
+      centerSpot = cellToWorld(bounds, snapped.col, snapped.row);
+    }
+
+    const sampleOpenSpots = [];
+    if (openCells.length > 0) {
+      sampleOpenSpots.push({ x: centerSpot.x, y: centerSpot.y });
+      const maxSamples = Math.min(4, openCells.length);
+      while (sampleOpenSpots.length < maxSamples) {
+        let best = null;
+        let bestMinDist = -1;
+        for (const cand of openCells) {
+          let minD = Infinity;
+          for (const chosen of sampleOpenSpots) {
+            const d = (cand.x - chosen.x) ** 2 + (cand.y - chosen.y) ** 2;
+            if (d < minD) minD = d;
+          }
+          if (minD > bestMinDist) {
+            bestMinDist = minD;
+            best = cand;
+          }
+        }
+        if (!best || bestMinDist < g * g * 0.5) break;
+        sampleOpenSpots.push({ x: best.x, y: best.y });
+      }
+    }
+
+    const colorStr = r.color ? String(r.color) : '';
+    let elevation = null;
+    if (r.elevation && (r.elevation.bottom !== null || r.elevation.top !== null)) {
+      const elev = {};
+      if (r.elevation.bottom !== null && r.elevation.bottom !== undefined) {
+        elev.bottom = r.elevation.bottom;
+      }
+      if (r.elevation.top !== null && r.elevation.top !== undefined) {
+        elev.top = r.elevation.top;
+      }
+      if (Object.keys(elev).length > 0) elevation = elev;
+    }
+
+    const behaviors = Array.from(r.behaviors || [])
+      .filter((b) => !b.disabled)
+      .map((b) => b.name || b.type)
+      .filter(Boolean);
+
+    regions.push({
+      id: r.id,
+      name: r.name || 'Region',
+      color: colorStr,
+      elevation,
+      behaviors,
+      shapes,
+      rawBounds,
+      bounds: regionBounds,
+      cellsCount: allCells.length * step * step,
+      center: centerSpot,
+      sampleOpenSpots,
+      tokens: [],
+      rooms: Array.from(roomSet),
+    });
+  }
+
+  return regions;
+}
+
 /**
  * Flood-fill the scene grid into wall-bounded rooms/regions and compute
  * door connections, semantic labels (from notes/drawings), tokens, and open spots.
@@ -540,6 +855,43 @@ export function buildSceneSpatialModel(scene) {
     }
   }
 
+  // Extract Foundry Scene Regions (water, boats, open buildings, hazard zones, etc.)
+  const regions = extractSceneRegions(scene, bounds, walls, occupied, roomAtPoint);
+  const regionsById = new Map(regions.map((reg) => [reg.id, reg]));
+  // Sort smallest-area first so overlapping sub-regions (e.g. a boat on water) rank most-specific first
+  const regionsBySpecificity = [...regions].sort(
+    (a, b) => (a.cellsCount || 0) - (b.cellsCount || 0),
+  );
+
+  const regionsAtPoint = (x, y) => {
+    const hits = [];
+    for (const reg of regionsBySpecificity) {
+      if (pointInRegion(reg, x, y)) hits.push(reg);
+    }
+    return hits;
+  };
+
+  for (const t of scene.tokens || []) {
+    const cx = Number(t.x) + (Number(t.width || 1) * bounds.gridSize) / 2;
+    const cy = Number(t.y) + (Number(t.height || 1) * bounds.gridSize) / 2;
+    for (const reg of regionsAtPoint(cx, cy)) {
+      reg.tokens.push(t.name);
+    }
+  }
+
+  // Attach overlapping region names to rooms
+  for (const room of rooms) {
+    room.regions = [];
+  }
+  for (const reg of regions) {
+    for (const rid of reg.rooms) {
+      const room = roomsById.get(rid);
+      if (room && !room.regions.includes(reg.name)) {
+        room.regions.push(reg.name);
+      }
+    }
+  }
+
   // Deduplicate door connections between rooms
   const seenDoorPairs = new Set();
   for (const link of doorLinks) {
@@ -585,6 +937,10 @@ export function buildSceneSpatialModel(scene) {
     rooms,
     roomsById,
     roomAtPoint,
+    regions,
+    regionsById,
+    regionsBySpecificity,
+    regionsAtPoint,
   };
 }
 
@@ -592,7 +948,7 @@ export function buildSceneSpatialModel(scene) {
  * Render a compact ASCII grid overview of the scene for vision-free spatial reasoning.
  */
 export function renderAsciiMap(scene, model, maxWidth = 36, maxHeight = 20) {
-  const { bounds, walls, gCols, gRows, cellRoom, rawToRoomId } = model;
+  const { bounds, walls } = model;
   const cols = Math.min(maxWidth, Math.max(4, bounds.cols));
   const rows = Math.min(maxHeight, Math.max(4, bounds.rows));
   const cellW = bounds.sceneWidth / cols;
@@ -612,6 +968,40 @@ export function renderAsciiMap(scene, model, maxWidth = 36, maxHeight = 20) {
           const num = Number(rid.slice(1));
           grid[r][c] = num >= 1 && num <= 9 ? String(num) : '.';
         }
+      }
+    }
+  }
+
+  // Paint Foundry Regions using lowercase letters a-z (smaller regions on top of larger ones)
+  const regionLegendParts = [];
+  const sceneRegions = model.regions || [];
+  if (sceneRegions.length > 0) {
+    // Assign a-z in display order (largest first), then paint largest -> smallest so sub-regions (e.g. boat in water) show on top
+    const orderedForLegend = [...sceneRegions]
+      .sort((a, b) => (b.cellsCount || 0) - (a.cellsCount || 0))
+      .slice(0, 26);
+    const regionChars = orderedForLegend.map((reg, i) => ({
+      reg,
+      ch: String.fromCharCode(97 + i),
+    }));
+    const paintedChars = new Set();
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const wx = bounds.sceneX + (c + 0.5) * cellW;
+        const wy = bounds.sceneY + (r + 0.5) * cellH;
+        for (const { reg, ch } of regionChars) {
+          if (pointInRegion(reg, wx, wy)) {
+            grid[r][c] = ch;
+            paintedChars.add(ch);
+          }
+        }
+      }
+    }
+
+    for (const { reg, ch } of regionChars) {
+      if (paintedChars.has(ch)) {
+        regionLegendParts.push(`${ch}=${reg.name}`);
       }
     }
   }
@@ -655,14 +1045,36 @@ export function renderAsciiMap(scene, model, maxWidth = 36, maxHeight = 20) {
     }
   }
 
+  const baseLegend = multiRoom
+    ? '1-9=room# #=wall D=door *=light P=friendly E=hostile N=neutral .=open'
+    : '.=open #=wall D=door *=light P=friendly E=hostile N=neutral';
+  const legend =
+    regionLegendParts.length > 0
+      ? `${baseLegend} | regions: ${regionLegendParts.join(' ')}`
+      : baseLegend;
+
   return {
-    legend: multiRoom
-      ? '1-9=room# #=wall D=door *=light P=friendly E=hostile N=neutral .=open'
-      : '.=open #=wall D=door *=light P=friendly E=hostile N=neutral',
+    legend,
     xRange: [bounds.sceneX, bounds.sceneX + bounds.sceneWidth],
     yRange: [bounds.sceneY, bounds.sceneY + bounds.sceneHeight],
     rows: grid.map((row) => row.join('')),
   };
+}
+
+/**
+ * Resolve a Foundry Region reference (by ID or name).
+ */
+export function findRegionInModel(model, query) {
+  const q = String(query ?? '').trim();
+  if (!q || !model?.regions?.length) return null;
+  if (model.regionsById?.has(q)) return model.regionsById.get(q);
+  const lower = q.toLowerCase();
+  return (
+    model.regions.find((r) => r.name && r.name.toLowerCase() === lower) ||
+    model.regions.find((r) => r.name && r.name.toLowerCase().startsWith(lower)) ||
+    model.regions.find((r) => r.name && r.name.toLowerCase().includes(lower)) ||
+    null
+  );
 }
 
 /**
@@ -715,7 +1127,7 @@ const QUADRANT_ANCHORS = {
 export function resolvePlacementAnchor(scene, model, spec = {}) {
   const { bounds } = model;
 
-  if (spec.room) {
+  if (spec.room && !spec.near && spec.x === undefined) {
     const room = findRoomInModel(model, spec.room);
     if (room) {
       return {
@@ -723,6 +1135,33 @@ export function resolvePlacementAnchor(scene, model, spec = {}) {
         y: room.center.y + bounds.gridSize / 2,
         roomId: room.id,
         source: `room:${room.id}`,
+      };
+    }
+    const regionFallback = findRegionInModel(model, spec.room);
+    if (regionFallback) {
+      const rx = regionFallback.center.x + bounds.gridSize / 2;
+      const ry = regionFallback.center.y + bounds.gridSize / 2;
+      return {
+        x: rx,
+        y: ry,
+        roomId: model.roomAtPoint(rx, ry),
+        regionId: regionFallback.id,
+        source: `region:${regionFallback.name}`,
+      };
+    }
+  }
+
+  if (spec.region && !spec.near && spec.x === undefined) {
+    const reg = findRegionInModel(model, spec.region);
+    if (reg) {
+      const rx = reg.center.x + bounds.gridSize / 2;
+      const ry = reg.center.y + bounds.gridSize / 2;
+      return {
+        x: rx,
+        y: ry,
+        roomId: model.roomAtPoint(rx, ry),
+        regionId: reg.id,
+        source: `region:${reg.name}`,
       };
     }
   }
@@ -756,7 +1195,21 @@ export function resolvePlacementAnchor(scene, model, spec = {}) {
       };
     }
 
-    // 3. Existing token
+    // 3. Foundry Scene Region
+    const reg = findRegionInModel(model, q);
+    if (reg) {
+      const rx = reg.center.x + bounds.gridSize / 2;
+      const ry = reg.center.y + bounds.gridSize / 2;
+      return {
+        x: rx,
+        y: ry,
+        roomId: model.roomAtPoint(rx, ry),
+        regionId: reg.id,
+        source: `region:${reg.name}`,
+      };
+    }
+
+    // 4. Existing token
     const tokens = Array.from(scene.tokens || []);
     const tok =
       scene.tokens?.get?.(q) ||
@@ -842,7 +1295,10 @@ export function findSmartTokenPositions(scene, model, spec, count, tokW, tokH, o
   const avoidOverlap = spec.avoid_overlap !== false;
   const requireLos = Boolean(spec.require_los);
   const lightingPref = String(spec.lighting || 'any').trim().toLowerCase();
-  const formation = String(spec.formation || (spec.room ? 'spread' : 'cluster'))
+  const hasExplicitPoint = Boolean(spec.near) || (spec.x !== undefined && spec.x !== null);
+  const formation = String(
+    spec.formation || ((spec.room || spec.region) && !hasExplicitPoint ? 'spread' : 'cluster'),
+  )
     .trim()
     .toLowerCase();
 
@@ -856,19 +1312,54 @@ export function findSmartTokenPositions(scene, model, spec, count, tokW, tokH, o
   ) {
     const positions = [];
     for (let i = 0; i < count; i++) {
+      const px = Number(spec.x) + (i % 5) * g;
+      const py = Number(spec.y) + Math.floor(i / 5) * g;
+      const pcx = px + (tokW * g) / 2;
+      const pcy = py + (tokH * g) / 2;
       positions.push({
-        x: Number(spec.x) + (i % 5) * g,
-        y: Number(spec.y) + Math.floor(i / 5) * g,
-        room: model.roomAtPoint(Number(spec.x), Number(spec.y)),
+        x: px,
+        y: py,
+        room: model.roomAtPoint(pcx, pcy),
+        regions: model.regionsAtPoint ? model.regionsAtPoint(pcx, pcy).map((r) => r.name) : [],
       });
     }
     return { positions, warnings: [] };
   }
 
+  const warnings = [];
   const anchor = resolvePlacementAnchor(scene, model, spec);
-  const targetRoomId = spec.room
-    ? findRoomInModel(model, spec.room)?.id || anchor.roomId
-    : spec.same_room !== false && (spec.near || spec.x !== undefined)
+
+  const matchedRoom = spec.room ? findRoomInModel(model, spec.room) : null;
+  let targetRegion = null;
+  if (spec.region) {
+    targetRegion = findRegionInModel(model, spec.region);
+    if (!targetRegion) {
+      warnings.push(`Region "${spec.region}" not found on scene; falling back to open placement.`);
+    }
+  } else if (spec.room && !matchedRoom) {
+    targetRegion = findRegionInModel(model, spec.room);
+  }
+
+  const rawAvoid = Array.isArray(spec.avoid_regions)
+    ? spec.avoid_regions
+    : typeof spec.avoid_regions === 'string' && spec.avoid_regions.trim()
+      ? [spec.avoid_regions.trim()]
+      : [];
+  const avoidRegions = [];
+  for (const rq of rawAvoid) {
+    const found = findRegionInModel(model, rq);
+    if (found) {
+      if (!targetRegion || found.id !== targetRegion.id) {
+        avoidRegions.push(found);
+      }
+    } else {
+      warnings.push(`Avoid region "${rq}" not found on scene.`);
+    }
+  }
+
+  const targetRoomId = matchedRoom
+    ? matchedRoom.id
+    : !targetRegion && spec.same_room !== false && (spec.near || spec.x !== undefined)
       ? anchor.roomId
       : null;
 
@@ -895,7 +1386,16 @@ export function findSmartTokenPositions(scene, model, spec, count, tokW, tokH, o
   const maxRow = Math.max(0, bounds.rows - ch);
 
   // Collect candidate grid cells
-  const buildCandidates = (enforceRoom, enforceWalls, enforceOverlap, enforceLos, enforceLight) => {
+  const buildCandidates = (
+    enforceRoom,
+    enforceRegion,
+    strictRegionFootprint,
+    enforceAvoidRegions,
+    enforceWalls,
+    enforceOverlap,
+    enforceLos,
+    enforceLight,
+  ) => {
     const cands = [];
     for (let r = 0; r <= maxRow; r++) {
       for (let c = 0; c <= maxCol; c++) {
@@ -907,6 +1407,21 @@ export function findSmartTokenPositions(scene, model, spec, count, tokW, tokH, o
 
         if (enforceRoom && targetRoomId) {
           if (model.roomAtPoint(cx, cy) !== targetRoomId) continue;
+        }
+        if (enforceRegion && targetRegion) {
+          if (!footprintInsideRegion(bounds, c, r, tokW, tokH, targetRegion, strictRegionFootprint)) {
+            continue;
+          }
+        }
+        if (enforceAvoidRegions && avoidRegions.length > 0) {
+          let hitsAvoid = false;
+          for (const ar of avoidRegions) {
+            if (footprintOverlapsRegion(bounds, c, r, tokW, tokH, ar)) {
+              hitsAvoid = true;
+              break;
+            }
+          }
+          if (hitsAvoid) continue;
         }
         if (enforceWalls && footprintBlockedByWalls(bounds, c, r, tokW, tokH, walls)) {
           continue;
@@ -938,31 +1453,59 @@ export function findSmartTokenPositions(scene, model, spec, count, tokW, tokH, o
     return cands;
   };
 
-  const warnings = [];
+  let useRoom = Boolean(targetRoomId);
+  let useRegion = Boolean(targetRegion);
+  let useStrictRegion = Boolean(targetRegion);
+  let useAvoidRegions = avoidRegions.length > 0;
+  let useLos = requireLos;
+  let useLight = lightingPref !== 'any';
+  let useOverlap = avoidOverlap;
+
   let candidates = buildCandidates(
-    Boolean(targetRoomId),
+    useRoom,
+    useRegion,
+    useStrictRegion,
+    useAvoidRegions,
     avoidWalls,
-    avoidOverlap,
-    requireLos,
-    lightingPref !== 'any',
+    useOverlap,
+    useLos,
+    useLight,
   );
 
   // Progressive fallback if constraints are too tight for `count`
-  if (candidates.length < count && lightingPref !== 'any') {
+  if (candidates.length < count && useLight) {
     warnings.push(`Relaxed lighting="${lightingPref}" preference due to limited space.`);
-    candidates = buildCandidates(Boolean(targetRoomId), avoidWalls, avoidOverlap, requireLos, false);
+    useLight = false;
+    candidates = buildCandidates(useRoom, useRegion, useStrictRegion, useAvoidRegions, avoidWalls, useOverlap, useLos, useLight);
   }
-  if (candidates.length < count && requireLos) {
+  if (candidates.length < count && useLos) {
     warnings.push('Relaxed line-of-sight constraint due to limited open cells.');
-    candidates = buildCandidates(Boolean(targetRoomId), avoidWalls, avoidOverlap, false, false);
+    useLos = false;
+    candidates = buildCandidates(useRoom, useRegion, useStrictRegion, useAvoidRegions, avoidWalls, useOverlap, useLos, useLight);
   }
-  if (candidates.length < count && targetRoomId) {
+  if (candidates.length < count && useStrictRegion && (cw > 1 || ch > 1)) {
+    useStrictRegion = false;
+    candidates = buildCandidates(useRoom, useRegion, useStrictRegion, useAvoidRegions, avoidWalls, useOverlap, useLos, useLight);
+  }
+  if (candidates.length < count && useRoom) {
     warnings.push(`Relaxed room constraint (${targetRoomId}) due to limited open cells.`);
-    candidates = buildCandidates(false, avoidWalls, avoidOverlap, false, false);
+    useRoom = false;
+    candidates = buildCandidates(useRoom, useRegion, useStrictRegion, useAvoidRegions, avoidWalls, useOverlap, useLos, useLight);
   }
-  if (candidates.length < count && avoidOverlap) {
+  if (candidates.length < count && useAvoidRegions) {
+    warnings.push(`Relaxed avoid_regions constraint due to limited open cells.`);
+    useAvoidRegions = false;
+    candidates = buildCandidates(useRoom, useRegion, useStrictRegion, useAvoidRegions, avoidWalls, useOverlap, useLos, useLight);
+  }
+  if (candidates.length < count && useRegion) {
+    warnings.push(`Relaxed region constraint ("${targetRegion.name}") due to limited open cells.`);
+    useRegion = false;
+    candidates = buildCandidates(useRoom, useRegion, useStrictRegion, useAvoidRegions, avoidWalls, useOverlap, useLos, useLight);
+  }
+  if (candidates.length < count && useOverlap) {
     warnings.push('Relaxed overlap avoidance due to crowded scene.');
-    candidates = buildCandidates(false, avoidWalls, false, false, false);
+    useOverlap = false;
+    candidates = buildCandidates(useRoom, useRegion, useStrictRegion, useAvoidRegions, avoidWalls, useOverlap, useLos, useLight);
   }
   if (candidates.length === 0) {
     // Ultimate fallback: snapped anchor
@@ -1112,6 +1655,7 @@ export function findSmartTokenPositions(scene, model, spec, count, tokW, tokH, o
       x: Math.round(p.x),
       y: Math.round(p.y),
       room: model.roomAtPoint(p.cx, p.cy),
+      regions: model.regionsAtPoint ? model.regionsAtPoint(p.cx, p.cy).map((r) => r.name) : [],
     })),
     warnings,
   };

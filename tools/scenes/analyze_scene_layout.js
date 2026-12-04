@@ -36,15 +36,34 @@ function analyzeSceneLayout(game, payload = {}) {
     };
     if (r.label) entry.label = r.label;
     if (r.tokens.length > 0) entry.tokens = r.tokens;
+    if (r.regions?.length > 0) entry.regions = r.regions;
     if (r.notes.length > 0) entry.notes = r.notes;
     if (r.drawings.length > 0) entry.drawings = r.drawings;
     if (r.doors.length > 0) entry.doors = r.doors;
     return entry;
   });
 
+  const projectedRegions = (model.regions || []).map((reg) => {
+    const entry = {
+      id: reg.id,
+      name: reg.name,
+      cells: reg.cellsCount,
+      bounds: reg.bounds,
+      center: reg.center,
+      openSpots: reg.sampleOpenSpots,
+    };
+    if (reg.elevation) entry.elevation = reg.elevation;
+    if (reg.color) entry.color = reg.color;
+    if (reg.tokens.length > 0) entry.tokens = reg.tokens;
+    if (reg.rooms.length > 0) entry.rooms = reg.rooms;
+    if (reg.behaviors.length > 0) entry.behaviors = reg.behaviors;
+    return entry;
+  });
+
   const tokens = Array.from(scene.tokens || []).map((t) => {
     const cx = Number(t.x) + (Number(t.width || 1) * bounds.gridSize) / 2;
     const cy = Number(t.y) + (Number(t.height || 1) * bounds.gridSize) / 2;
+    const hitRegions = model.regionsAtPoint ? model.regionsAtPoint(cx, cy).map((r) => r.name) : [];
     const entry = {
       id: t.id,
       name: t.name,
@@ -52,6 +71,7 @@ function analyzeSceneLayout(game, payload = {}) {
       y: Math.round(Number(t.y)),
       room: model.roomAtPoint(cx, cy),
     };
+    if (hitRegions.length > 0) entry.regions = hitRegions;
     if (t.width && t.width !== 1) entry.width = t.width;
     if (t.height && t.height !== 1) entry.height = t.height;
     if (t.hidden) entry.hidden = true;
@@ -86,6 +106,10 @@ function analyzeSceneLayout(game, payload = {}) {
     rooms: projectedRooms,
     tokens,
   };
+
+  if (projectedRegions.length > 0) {
+    out.regions = projectedRegions;
+  }
 
   if (model.rooms.length <= 1) {
     // On open / wall-less maps, expose named quadrant anchor coordinates for convenience

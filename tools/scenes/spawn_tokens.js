@@ -105,7 +105,11 @@ async function spawnTokens(game, payload = {}) {
         inplace: false,
       });
       tokenDocs.push(baseToken);
-      placementMeta.push({ room: pos.room, img: resolvedImgs[i] || '' });
+      placementMeta.push({
+        room: pos.room,
+        regions: pos.regions || [],
+        img: resolvedImgs[i] || '',
+      });
     }
   }
 
@@ -121,6 +125,9 @@ async function spawnTokens(game, payload = {}) {
         hidden: t.hidden,
       };
       if (placementMeta[idx]?.room) entry.room = placementMeta[idx].room;
+      if (placementMeta[idx]?.regions?.length > 0) {
+        entry.regions = placementMeta[idx].regions;
+      }
       if (placementMeta[idx]?.img) entry.img = placementMeta[idx].img;
       return entry;
     }),

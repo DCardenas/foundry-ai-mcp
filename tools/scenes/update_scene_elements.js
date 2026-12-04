@@ -2,6 +2,7 @@ import {
   findScene,
   prepareLightDocumentData,
   prepareNoteDocumentData,
+  prepareRegionDocumentData,
   prepareWallDocumentData,
   serializeSceneSummary,
 } from '../helpers.js';
@@ -111,6 +112,18 @@ function findEmbeddedToken(scene, query) {
   );
 }
 
+function findEmbeddedRegion(scene, query) {
+  const raw = String(query ?? '').trim();
+  if (!raw || !scene.regions) return null;
+  const q = raw.toLowerCase();
+  return (
+    scene.regions.get(raw) ||
+    scene.regions.find((r) => r.name?.toLowerCase() === q) ||
+    scene.regions.find((r) => r.name?.toLowerCase().includes(q)) ||
+    null
+  );
+}
+
 async function updateSceneElements(game, payload = {}) {
   const rawQuery = String(payload.query ?? '').trim();
   const scene = findScene(game, rawQuery, true);
@@ -136,6 +149,9 @@ async function updateSceneElements(game, payload = {}) {
     drawingsRemoved: 0,
     tilesAdded: 0,
     tilesRemoved: 0,
+    regionsAdded: 0,
+    regionsUpdated: 0,
+    regionsRemoved: 0,
     tokensUpdated: 0,
     tokensRemoved: 0,
   };
@@ -326,6 +342,64 @@ async function updateSceneElements(game, payload = {}) {
       const tileDocs = payload.tiles_to_add.map(prepareTileDocumentData);
       const created = await scene.createEmbeddedDocuments('Tile', tileDocs);
       summary.tilesAdded += created.length;
+    }
+
+    // --- Regions ---
+    if (scene.regions) {
+      if (payload.clear_all_regions && scene.regions.size > 0) {
+        const allIds = scene.regions.map((r) => r.id);
+        await scene.deleteEmbeddedDocuments('Region', allIds);
+        summary.regionsRemoved += allIds.length;
+      } else if (
+        Array.isArray(payload.regions_to_remove) &&
+        payload.regions_to_remove.length > 0
+      ) {
+        const idsToDelete = new Set();
+        for (const q of payload.regions_to_remove) {
+          const found = findEmbeddedRegion(scene, q);
+          if (found) idsToDelete.add(found.id);
+        }
+        if (idsToDelete.size > 0) {
+          const arr = Array.from(idsToDelete);
+          await scene.deleteEmbeddedDocuments('Region', arr);
+          summary.regionsRemoved += arr.length;
+        }
+      }
+
+      if (
+        Array.isArray(payload.regions_to_update) &&
+        payload.regions_to_update.length > 0
+      ) {
+        const regionPatches = [];
+        for (const spec of payload.regions_to_update) {
+          const regionDoc = findEmbeddedRegion(
+            scene,
+            spec.id ?? spec._id ?? spec.query ?? spec.name,
+          );
+          if (!regionDoc) {
+            return {
+              error: `Region not found on scene "${scene.name}": ${spec.id ?? spec.query ?? spec.name}`,
+            };
+          }
+          const prepared = prepareRegionDocumentData(spec, true);
+          regionPatches.push({ _id: regionDoc.id, ...prepared });
+        }
+        if (regionPatches.length > 0) {
+          await scene.updateEmbeddedDocuments('Region', regionPatches);
+          summary.regionsUpdated += regionPatches.length;
+        }
+      }
+
+      if (
+        Array.isArray(payload.regions_to_add) &&
+        payload.regions_to_add.length > 0
+      ) {
+        const regionDocs = payload.regions_to_add.map((r) =>
+          prepareRegionDocumentData(r, false),
+        );
+        const created = await scene.createEmbeddedDocuments('Region', regionDocs);
+        summary.regionsAdded += created.length;
+      }
     }
 
     // --- Tokens (update / remove existing placed tokens) ---

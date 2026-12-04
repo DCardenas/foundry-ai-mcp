@@ -1,4 +1,4 @@
-import { findScene } from '../helpers.js';
+import { computeRegionBounds, findScene } from '../helpers.js';
 import { registerTool } from '../registry.js';
 
 function chooseTickStep(spanPx, gridSize) {
@@ -71,6 +71,102 @@ function drawCoordinateOverlay(ctx, outW, outH, cropX, cropY, cropW, cropH, scal
     ctx.fillStyle = '#f8fafc';
     ctx.textAlign = 'left';
     ctx.fillText(label, 3 + padX, sy);
+  }
+
+  ctx.restore();
+}
+
+function drawRegionOverlays(ctx, scene, outW, outH, cropX, cropY, cropW, cropH, scale) {
+  const regions = Array.from(scene.regions || []);
+  if (regions.length === 0) return;
+
+  const fontSize = Math.max(10, Math.min(13, Math.round(outW / 90)));
+  ctx.save();
+  ctx.font = `bold ${fontSize}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (const reg of regions) {
+    const shapes = Array.from(reg.shapes || []);
+    if (shapes.length === 0) continue;
+    const color = reg.color ? String(reg.color) : '#38bdf8';
+
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+
+    for (const s of shapes) {
+      if (s.hole) continue;
+      const type = String(s.type || '').toLowerCase();
+      ctx.beginPath();
+      if (type === 'rectangle') {
+        const rx = (Number(s.x || 0) - cropX) * scale;
+        const ry = (Number(s.y || 0) - cropY) * scale;
+        const rw = Number(s.width || 0) * scale;
+        const rh = Number(s.height || 0) * scale;
+        if (s.rotation) {
+          ctx.save();
+          ctx.translate(rx + rw / 2, ry + rh / 2);
+          ctx.rotate((Number(s.rotation) * Math.PI) / 180);
+          ctx.rect(-rw / 2, -rh / 2, rw, rh);
+          ctx.restore();
+        } else {
+          ctx.rect(rx, ry, rw, rh);
+        }
+      } else if (type === 'ellipse') {
+        const cx = (Number(s.x || 0) - cropX) * scale;
+        const cy = (Number(s.y || 0) - cropY) * scale;
+        const rx = Number(s.radiusX || 0) * scale;
+        const ry = Number(s.radiusY || 0) * scale;
+        const rot = (Number(s.rotation || 0) * Math.PI) / 180;
+        ctx.ellipse(cx, cy, Math.max(1, rx), Math.max(1, ry), rot, 0, Math.PI * 2);
+      } else if (type === 'circle') {
+        const cx = (Number(s.x || 0) - cropX) * scale;
+        const cy = (Number(s.y || 0) - cropY) * scale;
+        const r = Number(s.radius || 0) * scale;
+        ctx.arc(cx, cy, Math.max(1, r), 0, Math.PI * 2);
+      } else if (type === 'polygon' && Array.isArray(s.points) && s.points.length >= 6) {
+        for (let i = 0; i + 1 < s.points.length; i += 2) {
+          const px = (Number(s.points[i]) - cropX) * scale;
+          const py = (Number(s.points[i + 1]) - cropY) * scale;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      } else {
+        continue;
+      }
+      ctx.globalAlpha = 0.14;
+      ctx.fill();
+      ctx.globalAlpha = 0.85;
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Draw region name badge at region bounding center
+    const bounds = computeRegionBounds(reg);
+    if (!bounds) continue;
+    const cx = bounds.x + bounds.width / 2;
+    const cy = bounds.y + bounds.height / 2;
+    if (cx < cropX || cx > cropX + cropW || cy < cropY || cy > cropY + cropH) {
+      continue;
+    }
+    const sx = Math.round((cx - cropX) * scale);
+    const sy = Math.min(outH - 12, Math.max(14, Math.round((cy - cropY) * scale)));
+    const label = String(reg.name || 'Region').trim();
+    const textW = ctx.measureText(label).width;
+    const boxW = textW + 10;
+    const boxH = fontSize + 6;
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fillRect(sx - boxW / 2, sy - boxH / 2, boxW, boxH);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(sx - boxW / 2 + 0.5, sy - boxH / 2 + 0.5, boxW - 1, boxH - 1);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(label, sx, sy);
   }
 
   ctx.restore();
@@ -360,6 +456,21 @@ async function captureSceneSnapshot(game, payload = {}) {
   ctx.fillRect(0, 0, outW, outH);
   ctx.drawImage(extractedCanvas, 0, 0, outW, outH);
 
+  const showRegions = payload.show_regions !== false && (scene.regions?.size ?? 0) > 0;
+  if (showRegions) {
+    drawRegionOverlays(
+      ctx,
+      scene,
+      outW,
+      outH,
+      cropX,
+      cropY,
+      cropW,
+      cropH,
+      scale,
+    );
+  }
+
   if (payload.show_token_labels !== false) {
     drawTokenLabels(
       ctx,
@@ -414,6 +525,7 @@ async function captureSceneSnapshot(game, payload = {}) {
     tokensVisible: scene.tokens?.size ?? 0,
     coordinateOverlay: payload.show_coordinates !== false,
     tokenLabels: payload.show_token_labels !== false,
+    ...(showRegions ? { regionOverlays: true } : {}),
   };
 }
 

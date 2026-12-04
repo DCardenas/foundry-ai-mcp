@@ -915,8 +915,318 @@ export function prepareNoteDocumentData(game, rawNote = {}, isPatch = false) {
   return out;
 }
 
+const REGION_SHAPE_TYPE_MAP = {
+  r: 'rectangle',
+  rect: 'rectangle',
+  rectangle: 'rectangle',
+  box: 'rectangle',
+  e: 'ellipse',
+  ellipse: 'ellipse',
+  oval: 'ellipse',
+  circle: 'ellipse',
+  c: 'ellipse',
+  p: 'polygon',
+  poly: 'polygon',
+  polygon: 'polygon',
+};
+
+export function normalizeRegionShape(raw = {}) {
+  const rawType = String(raw.type ?? raw.shape_type ?? 'rectangle')
+    .trim()
+    .toLowerCase();
+  const type = REGION_SHAPE_TYPE_MAP[rawType] || 'rectangle';
+  const hole = Boolean(raw.hole);
+
+  if (type === 'rectangle') {
+    const x = Number(raw.x ?? 0);
+    const y = Number(raw.y ?? 0);
+    const width = Math.max(1, Number(raw.width ?? 100));
+    const height = Math.max(1, Number(raw.height ?? 100));
+    const shape = { type: 'rectangle', x, y, width, height, hole };
+    if (raw.rotation) shape.rotation = Number(raw.rotation);
+    return shape;
+  }
+
+  if (type === 'ellipse') {
+    const x = Number(raw.x ?? 0);
+    const y = Number(raw.y ?? 0);
+    const radius = raw.radius !== undefined ? Number(raw.radius) : undefined;
+    const radiusX = Math.max(
+      1,
+      Number(
+        raw.radiusX ??
+          raw.radius_x ??
+          radius ??
+          (raw.width !== undefined ? Number(raw.width) / 2 : 100),
+      ),
+    );
+    const radiusY = Math.max(
+      1,
+      Number(
+        raw.radiusY ??
+          raw.radius_y ??
+          radius ??
+          (raw.height !== undefined ? Number(raw.height) / 2 : radiusX),
+      ),
+    );
+    const shape = { type: 'ellipse', x, y, radiusX, radiusY, hole };
+    if (raw.rotation) shape.rotation = Number(raw.rotation);
+    return shape;
+  }
+
+  // polygon
+  let pts = [];
+  if (Array.isArray(raw.points)) {
+    if (raw.points.length > 0 && Array.isArray(raw.points[0])) {
+      for (const pair of raw.points) {
+        pts.push(Number(pair[0]), Number(pair[1]));
+      }
+    } else {
+      pts = raw.points.map(Number);
+    }
+  }
+  if (pts.length < 6 || pts.length % 2 !== 0 || !pts.every(Number.isFinite)) {
+    throw new Error(
+      'Polygon region shape requires at least 3 valid [x, y] coordinate pairs in `points`.',
+    );
+  }
+  return { type: 'polygon', points: pts, hole };
+}
+
+export function prepareRegionDocumentData(rawRegion = {}, isPatch = false) {
+  const out = {};
+  if (rawRegion.name !== undefined || rawRegion.new_name !== undefined) {
+    out.name = String(rawRegion.new_name ?? rawRegion.name).trim() || 'Region';
+  } else if (!isPatch) {
+    out.name = 'Region';
+  }
+
+  if (rawRegion.color !== undefined) {
+    out.color = String(rawRegion.color);
+  }
+  if (rawRegion.locked !== undefined) {
+    out.locked = Boolean(rawRegion.locked);
+  }
+  if (rawRegion.visibility !== undefined) {
+    out.visibility = Number(rawRegion.visibility);
+  }
+
+  const elev = rawRegion.elevation;
+  if (elev && typeof elev === 'object') {
+    out.elevation = {
+      bottom:
+        elev.bottom === null || elev.bottom === undefined || elev.bottom === ''
+          ? null
+          : Number(elev.bottom),
+      top:
+        elev.top === null || elev.top === undefined || elev.top === ''
+          ? null
+          : Number(elev.top),
+    };
+  } else if (
+    rawRegion.elevation_bottom !== undefined ||
+    rawRegion.elevation_top !== undefined
+  ) {
+    out.elevation = {
+      bottom:
+        rawRegion.elevation_bottom === null ||
+        rawRegion.elevation_bottom === undefined ||
+        rawRegion.elevation_bottom === ''
+          ? null
+          : Number(rawRegion.elevation_bottom),
+      top:
+        rawRegion.elevation_top === null ||
+        rawRegion.elevation_top === undefined ||
+        rawRegion.elevation_top === ''
+          ? null
+          : Number(rawRegion.elevation_top),
+    };
+  }
+
+  if (Array.isArray(rawRegion.shapes)) {
+    out.shapes = rawRegion.shapes.map(normalizeRegionShape);
+  } else if (!isPatch) {
+    // Allow shorthand single-shape region spec directly at top level
+    if (
+      rawRegion.points !== undefined ||
+      (rawRegion.x !== undefined && rawRegion.y !== undefined)
+    ) {
+      out.shapes = [normalizeRegionShape(rawRegion)];
+    } else {
+      throw new Error(
+        "Region spec requires `shapes` array (or top-level shape fields like `x`, `y`, `width`, `height` / `points`).",
+      );
+    }
+  }
+
+  return out;
+}
+
+export function getRegionShapeBounds(shape) {
+  if (!shape || typeof shape !== 'object') return null;
+  const type = String(shape.type || '').toLowerCase();
+
+  if (type === 'rectangle') {
+    const x = Number(shape.x || 0);
+    const y = Number(shape.y || 0);
+    const w = Number(shape.width || 0);
+    const h = Number(shape.height || 0);
+    const rot = Number(shape.rotation || 0);
+    if (!rot) {
+      return { minX: x, minY: y, maxX: x + w, maxY: y + h };
+    }
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    const rad = (rot * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const hw = w / 2;
+    const hh = h / 2;
+    const ex = Math.abs(hw * cos) + Math.abs(hh * sin);
+    const ey = Math.abs(hw * sin) + Math.abs(hh * cos);
+    return { minX: cx - ex, minY: cy - ey, maxX: cx + ex, maxY: cy + ey };
+  }
+
+  if (type === 'ellipse') {
+    const cx = Number(shape.x || 0);
+    const cy = Number(shape.y || 0);
+    const rx = Number(shape.radiusX || 0);
+    const ry = Number(shape.radiusY || 0);
+    const rot = Number(shape.rotation || 0);
+    if (!rot) {
+      return { minX: cx - rx, minY: cy - ry, maxX: cx + rx, maxY: cy + ry };
+    }
+    const rad = (rot * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const ex = Math.hypot(rx * cos, ry * sin);
+    const ey = Math.hypot(rx * sin, ry * cos);
+    return { minX: cx - ex, minY: cy - ey, maxX: cx + ex, maxY: cy + ey };
+  }
+
+  if (type === 'circle') {
+    const cx = Number(shape.x || 0);
+    const cy = Number(shape.y || 0);
+    const r = Number(shape.radius || 0);
+    return { minX: cx - r, minY: cy - r, maxX: cx + r, maxY: cy + r };
+  }
+
+  if (type === 'polygon' && Array.isArray(shape.points) && shape.points.length >= 2) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i + 1 < shape.points.length; i += 2) {
+      const px = Number(shape.points[i]);
+      const py = Number(shape.points[i + 1]);
+      if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    if (Number.isFinite(minX)) {
+      return { minX, minY, maxX, maxY };
+    }
+  }
+
+  return null;
+}
+
+export function computeRegionBounds(region) {
+  const shapes = Array.from(region?.shapes || []);
+  const solidShapes = shapes.filter((s) => !s?.hole);
+  const targetShapes = solidShapes.length > 0 ? solidShapes : shapes;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const s of targetShapes) {
+    const b = getRegionShapeBounds(s);
+    if (!b) continue;
+    if (b.minX < minX) minX = b.minX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.maxY > maxY) maxY = b.maxY;
+  }
+
+  if (!Number.isFinite(minX)) return null;
+  return {
+    x: Math.round(minX),
+    y: Math.round(minY),
+    width: Math.round(maxX - minX),
+    height: Math.round(maxY - minY),
+  };
+}
+
+export function serializeSceneRegion(r, includeShapes = true) {
+  const out = {
+    id: r.id,
+    name: r.name || 'Region',
+  };
+  const bounds = computeRegionBounds(r);
+  if (bounds) {
+    out.bounds = bounds;
+    out.center = {
+      x: Math.round(bounds.x + bounds.width / 2),
+      y: Math.round(bounds.y + bounds.height / 2),
+    };
+  }
+  const colorStr = r.color ? String(r.color) : '';
+  if (colorStr) out.color = colorStr;
+  if (r.elevation && (r.elevation.bottom !== null || r.elevation.top !== null)) {
+    const elev = {};
+    if (r.elevation.bottom !== null && r.elevation.bottom !== undefined) {
+      elev.bottom = r.elevation.bottom;
+    }
+    if (r.elevation.top !== null && r.elevation.top !== undefined) {
+      elev.top = r.elevation.top;
+    }
+    if (Object.keys(elev).length > 0) out.elevation = elev;
+  }
+  if (r.locked) out.locked = true;
+
+  const behaviors = Array.from(r.behaviors || [])
+    .filter((b) => !b.disabled)
+    .map((b) => b.name || b.type)
+    .filter(Boolean);
+  if (behaviors.length > 0) out.behaviors = behaviors;
+
+  const shapes = Array.from(r.shapes || []);
+  if (includeShapes && shapes.length > 0) {
+    out.shapes = shapes.map((s) => {
+      const entry = { type: s.type };
+      if (s.type === 'rectangle') {
+        entry.x = Math.round(Number(s.x || 0));
+        entry.y = Math.round(Number(s.y || 0));
+        entry.width = Math.round(Number(s.width || 0));
+        entry.height = Math.round(Number(s.height || 0));
+        if (s.rotation) entry.rotation = Number(s.rotation);
+      } else if (s.type === 'ellipse') {
+        entry.x = Math.round(Number(s.x || 0));
+        entry.y = Math.round(Number(s.y || 0));
+        entry.radiusX = Math.round(Number(s.radiusX || 0));
+        entry.radiusY = Math.round(Number(s.radiusY || 0));
+        if (s.rotation) entry.rotation = Number(s.rotation);
+      } else if (s.type === 'circle') {
+        entry.x = Math.round(Number(s.x || 0));
+        entry.y = Math.round(Number(s.y || 0));
+        entry.radius = Math.round(Number(s.radius || 0));
+      } else if (s.type === 'polygon' && Array.isArray(s.points)) {
+        entry.points = s.points.map((n) => Math.round(Number(n)));
+      }
+      if (s.hole) entry.hole = true;
+      return entry;
+    });
+  } else if (shapes.length > 0) {
+    out.shapeCount = shapes.length;
+  }
+
+  return out;
+}
+
 export async function detectImageDimensions(imagePath) {
-  if (!imagePath) return null;
   try {
     const loadTex = foundry.canvas?.loadTexture ?? globalThis.loadTexture;
     if (typeof loadTex === 'function') {
@@ -1052,6 +1362,7 @@ export function serializeSceneSummary(scene) {
     notes: scene.notes?.size ?? 0,
     drawings: scene.drawings?.size ?? 0,
     tiles: scene.tiles?.size ?? 0,
+    regions: scene.regions?.size ?? 0,
     sounds: scene.sounds?.size ?? 0,
   };
   const counts = {};
@@ -1120,6 +1431,9 @@ export function serializeSceneDetails(scene, includeSet = null) {
   }
   if (wantAll || includeSet.has('tiles')) {
     out.tiles = (scene.tiles ?? []).map(serializeSceneTile);
+  }
+  if (wantAll || includeSet.has('regions')) {
+    out.regions = (scene.regions ?? []).map((r) => serializeSceneRegion(r, true));
   }
 
   return out;

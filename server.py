@@ -510,10 +510,11 @@ def reference_scene_elements() -> str:
         "- `notes`: `{'x': int, 'y': int, 'journal': 'Name or ID', 'page': 'Title or ID', 'label': str, 'icon': 'icons/svg/book.svg', 'icon_size': 40, 'text_color': '#ffffff', 'global': False}` (include `'id'` or `'query'` on update).\n"
         "- `drawings`: `{'x': int, 'y': int, 'width': 200, 'height': 80, 'shape_type': 'rectangle'|'ellipse'|'polygon', 'points': [...], 'text': str, 'font_size': 32, 'text_color': '#ffffff', 'stroke_color': '#ffffff', 'fill_color': '#000000', 'fill_alpha': 0.25, 'hidden': False}`.\n"
         "- `tiles`: `{'src': 'path/to/tile.webp', 'x': int, 'y': int, 'width': 200, 'height': 200, 'elevation': 0, 'overhead': False, 'rotation': 0, 'alpha': 1.0, 'hidden': False}`.\n"
+        "- `regions`: `{'name': 'Water', 'color': '#3b82f6', 'elevation': {'bottom': None, 'top': None}, 'shapes': [{'type': 'rectangle', 'x': int, 'y': int, 'width': int, 'height': int, 'rotation': 0, 'hole': False}, {'type': 'ellipse', 'x': int, 'y': int, 'radiusX': int, 'radiusY': int}, {'type': 'polygon', 'points': [x1, y1, ...]}]}` (include `'id'`/`'query'` on update).\n"
         "- `tokens` (update): `{'query': 'Name or ID', 'x': int, 'y': int, 'elevation': 0, 'rotation': 0, 'width': 1, 'height': 1, 'hidden': False, 'disposition': -1|0|1, 'new_name': str}`.\n\n"
         "## Smart Token Placement (`analyze_scene_layout`, `spawn_tokens`)\n"
-        "- Call `analyze_scene_layout()` first to discover padding-aware playable bounds, wall-bounded rooms (`R1`, `R2`, ...) with note/drawing labels, doors, lighting, open spots, and an ASCII grid map.\n"
-        "- Each `spawn_tokens` entry supports: `{'actor': 'Name/ID', 'count': 1, 'room': 'R1 or label', 'near': 'Token/Note/Room/nw|n|ne|w|center|e|sw|s|se', 'x': int, 'y': int, 'distance_ft': 20, 'min_distance_ft': 10, 'max_distance_ft': 40, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'same_room': True, 'require_los': False, 'lighting': 'any'|'lit'|'dark', 'avoid_walls': True, 'avoid_overlap': True, 'snap_to_grid': True, 'token_img': 'path.webp', 'fa_token': 'goblin archer', 'fa_folder': str, 'update_actor_token': False, 'hidden': False, 'name': str}`.\n"
+        "- Call `analyze_scene_layout()` first to discover padding-aware playable bounds, wall-bounded rooms (`R1`, `R2`, ...), Foundry Scene Regions (e.g. water, boats, open buildings, hazard zones), doors, lighting, open spots, and an ASCII grid map (lowercase `a-z` = regions).\n"
+        "- Each `spawn_tokens` entry supports: `{'actor': 'Name/ID', 'count': 1, 'region': 'Region Name/ID', 'avoid_regions': ['Water'], 'room': 'R1 or label', 'near': 'Token/Region/Note/Room/nw|n|ne|w|center|e|sw|s|se', 'x': int, 'y': int, 'distance_ft': 20, 'min_distance_ft': 10, 'max_distance_ft': 40, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'same_room': True, 'require_los': False, 'lighting': 'any'|'lit'|'dark', 'avoid_walls': True, 'avoid_overlap': True, 'snap_to_grid': True, 'token_img': 'path.webp', 'fa_token': 'goblin archer', 'fa_folder': str, 'update_actor_token': False, 'hidden': False, 'name': str}`.\n"
     )
 
 
@@ -524,7 +525,7 @@ def prep_encounter(journal_name: str, party_level: int = 3, party_size: int = 4)
         f"Prepare a D&D 5e encounter for {party_size} level-{party_level} characters.\n"
         f"1. Call read_journal(journal_name_or_id='{journal_name}') and identify the creatures and setting.\n"
         "2. Use search_compendium to find matching Actor statblocks; import_from_compendium any that are missing.\n"
-        "3. Call analyze_scene_layout() to inspect rooms, walls, notes, and existing tokens, then spawn_tokens using `room`/`near`/`formation` at sensible open grid positions (hidden=True).\n"
+        "3. Call analyze_scene_layout() to inspect rooms, regions (water, boats, buildings, zones), walls, notes, and existing tokens, then spawn_tokens using `region`/`avoid_regions`/`room`/`near`/`formation` at sensible open grid positions (hidden=True).\n"
         "4. Call manage_combat(action='create_encounter') with the spawned token names.\n"
         "Summarize the encounter difficulty and token placements. Ask before revealing hidden tokens."
     )
@@ -1062,11 +1063,11 @@ async def list_scenes(
 async def get_scene(
     scene_name_or_id: str = "",
     include: list[
-        Literal["tokens", "walls", "lights", "notes", "drawings", "tiles", "all"]
+        Literal["tokens", "walls", "lights", "notes", "drawings", "tiles", "regions", "all"]
     ]
     | None = None,
 ) -> CallToolResult:
-    """Inspect a scene (active/viewed scene if empty). Returns summary + tokens/notes by default, or specific element arrays via `include` (e.g. `['walls', 'lights']` or `['all']`)."""
+    """Inspect a scene (active/viewed scene if empty). Returns summary + tokens/notes/regions by default, or specific element arrays via `include` (e.g. `['walls', 'regions']` or `['all']`)."""
     return to_tool_result(
         await execute_in_foundry(
             "get_scene",
@@ -1081,7 +1082,7 @@ async def analyze_scene_layout(
     include_ascii_map: bool = True,
     max_rooms: int = 20,
 ) -> CallToolResult:
-    """Analyze a scene's playable bounds, wall-bounded rooms (labeled by notes/drawings), doors, lighting, open spawn spots, and an optional compact ASCII map for vision-free token placement."""
+    """Analyze a scene's playable bounds, wall-bounded rooms, Foundry Regions (water, boats, buildings, zones), doors, lighting, open spawn spots, and an optional ASCII map for token placement."""
     return to_tool_result(
         await execute_in_foundry(
             "analyze_scene_layout",
@@ -1123,8 +1124,8 @@ async def spawn_tokens(
     spawns: list[dict[str, Any]],
     scene_name_or_id: str = "",
 ) -> CallToolResult:
-    """Spawn tokens onto a scene (active scene if empty) with automatic grid-snapping, wall/overlap avoidance, and optional FA token art.
-    Each entry in `spawns`: `{'actor': 'Name/ID', 'count': 1, 'room': 'R1/label', 'near': 'Token/Note/quadrant', 'x': int, 'y': int, 'distance_ft': int, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'token_img': 'path.webp', 'fa_token': 'goblin archer', 'hidden': False, 'name': str}`.
+    """Spawn tokens onto a scene (active scene if empty) with grid-snapping, wall/region/overlap avoidance, and optional FA art.
+    Each entry: `{'actor': 'Name/ID', 'count': 1, 'region': 'Region Name/ID', 'avoid_regions': ['Water'], 'room': 'R1/label', 'near': 'Token/Region/Note/quadrant', 'x': int, 'y': int, 'distance_ft': int, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'token_img': 'path.webp', 'fa_token': 'goblin', 'hidden': False, 'name': str}`.
     """
     return to_tool_result(
         await execute_in_foundry(
@@ -1273,13 +1274,13 @@ async def update_scene_elements(
     add: dict[str, list[dict[str, Any]]] | None = None,
     update: dict[str, list[dict[str, Any]]] | None = None,
     remove: dict[str, list[str]] | None = None,
-    clear: list[Literal["walls", "lights", "notes", "drawings", "tiles"]] | None = None,
+    clear: list[Literal["walls", "lights", "notes", "drawings", "tiles", "regions"]] | None = None,
     delete_all_token_matches: bool = False,
 ) -> CallToolResult:
     """Batch-add, update, remove, or clear canvas elements on a scene (active scene if empty).
-    - `add`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`.
-    - `update`: Keys `'walls'`, `'lights'`, `'notes'`, `'tokens'` (include `'id'` or `'query'`).
-    - `remove`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`, `'tokens'` (IDs or names).
+    - `add`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`, `'regions'`.
+    - `update`: Keys `'walls'`, `'lights'`, `'notes'`, `'regions'`, `'tokens'` (include `'id'` or `'query'`).
+    - `remove`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`, `'regions'`, `'tokens'` (IDs or names).
     """
     to_add = add or {}
     to_upd = update or {}
@@ -1309,6 +1310,10 @@ async def update_scene_elements(
                 "tiles_to_add": to_add.get("tiles", []),
                 "tiles_to_remove": to_rem.get("tiles", []),
                 "clear_all_tiles": "tiles" in clear_set,
+                "regions_to_add": to_add.get("regions", []),
+                "regions_to_update": to_upd.get("regions", []),
+                "regions_to_remove": to_rem.get("regions", []),
+                "clear_all_regions": "regions" in clear_set,
                 "tokens_to_update": to_upd.get("tokens", []),
                 "tokens_to_remove": to_rem.get("tokens", []),
                 "delete_all_token_matches": delete_all_token_matches,
@@ -1382,7 +1387,7 @@ async def capture_scene_snapshot(
 ) -> CallToolResult:
     """Capture a visual snapshot of a scene as MCP `ImageContent` plus a shareable `markdownImage` URL.
     - `region`: `{'x': int, 'y': int, 'width': int, 'height': int}` for `'region'` mode (or set `focus_token` for tactical crop).
-    - `options`: `{'max_dimension': 1024, 'image_format': 'jpeg'|'webp'|'png', 'show_coordinates': True, 'show_token_labels': True, 'include_padding': False, 'switch_view': True}`.
+    - `options`: `{'max_dimension': 1024, 'image_format': 'jpeg'|'webp'|'png', 'show_coordinates': True, 'show_token_labels': True, 'show_regions': True, 'include_padding': False, 'switch_view': True}`.
     """
     opts = options or {}
     reg = region or {}
@@ -1394,6 +1399,7 @@ async def capture_scene_snapshot(
         "format": opts.get("image_format", opts.get("format", "jpeg")),
         "show_coordinates": opts.get("show_coordinates", True),
         "show_token_labels": opts.get("show_token_labels", True),
+        "show_regions": opts.get("show_regions", True),
         "include_padding": opts.get("include_padding", False),
         "switch_view": opts.get("switch_view", True),
     }

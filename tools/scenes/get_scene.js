@@ -2,6 +2,7 @@ import {
   findScene,
   serializeSceneDetails,
   serializeSceneNote,
+  serializeSceneRegion,
   serializeSceneSummary,
   serializeSceneToken,
 } from '../helpers.js';
@@ -36,6 +37,9 @@ function getScene(game, payload = {}) {
   };
   if ((scene.notes?.size ?? 0) > 0) {
     out.notes = (scene.notes ?? []).map(serializeSceneNote);
+  }
+  if ((scene.regions?.size ?? 0) > 0) {
+    out.regions = (scene.regions ?? []).map((r) => serializeSceneRegion(r, false));
   }
   return out;
 }
