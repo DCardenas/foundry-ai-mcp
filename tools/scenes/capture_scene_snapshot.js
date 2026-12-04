@@ -1,76 +1,136 @@
 import { computeRegionBounds, findScene } from '../helpers.js';
 import { registerTool } from '../registry.js';
+import {
+  cellRangeToRect,
+  cellToLabel,
+  colToLetters,
+  getSceneBounds,
+  parseCellLabel,
+} from '../spatial_helpers.js';
 
-function chooseTickStep(spanPx, gridSize) {
-  const baseGrid = Math.max(50, Number(gridSize) || 100);
-  const candidates = [
-    baseGrid,
-    baseGrid * 2,
-    baseGrid * 5,
-    baseGrid * 10,
-    baseGrid * 20,
-  ];
-  for (const step of candidates) {
-    if (spanPx / step <= 12) return step;
-  }
-  return Math.max(500, Math.ceil(spanPx / 10 / 100) * 100);
+function chooseGridLabelStep(cellPx) {
+  if (cellPx >= 24) return 1;
+  if (cellPx >= 13) return 2;
+  if (cellPx >= 7) return 5;
+  return 10;
 }
 
-function drawCoordinateOverlay(ctx, outW, outH, cropX, cropY, cropW, cropH, scale, gridSize) {
-  const stepX = chooseTickStep(cropW, gridSize);
-  const stepY = chooseTickStep(cropH, gridSize);
-  const fontSize = Math.max(10, Math.min(13, Math.round(outW / 95)));
+function drawChessboardGridOverlay(
+  ctx,
+  outW,
+  outH,
+  cropX,
+  cropY,
+  cropW,
+  cropH,
+  scale,
+  sceneX,
+  sceneY,
+  gridSize,
+) {
+  const g = Math.max(20, Number(gridSize) || 100);
+  const cellPx = g * scale;
+  const labelStep = chooseGridLabelStep(cellPx);
+  const fontSize = Math.max(9, Math.min(13, Math.round(Math.min(outW / 85, cellPx * 0.48))));
+
+  const firstCol = Math.max(0, Math.floor((cropX - sceneX) / g));
+  const lastCol = Math.max(firstCol, Math.floor((cropX + cropW - sceneX) / g));
+  const firstRow = Math.max(0, Math.floor((cropY - sceneY) / g));
+  const lastRow = Math.max(firstRow, Math.floor((cropY + cropH - sceneY) / g));
 
   ctx.save();
   ctx.font = `bold ${fontSize}px monospace`;
   ctx.textBaseline = 'middle';
 
-  // Subtle grid guide lines at major tick intervals
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-  ctx.lineWidth = 1;
-
-  const startX = Math.ceil(cropX / stepX) * stepX;
-  for (let wx = startX; wx <= cropX + cropW; wx += stepX) {
+  // Draw grid lines (minor every cell if visible, major every 5 cells)
+  const lineStep = cellPx >= 10 ? 1 : labelStep;
+  for (let c = firstCol; c <= lastCol + 1; c += lineStep) {
+    const wx = sceneX + c * g;
     const sx = Math.round((wx - cropX) * scale);
-    if (sx < 24 || sx > outW - 14) continue;
-
+    if (sx < 0 || sx > outW) continue;
+    ctx.strokeStyle = c % 5 === 0 ? 'rgba(255, 255, 255, 0.30)' : 'rgba(255, 255, 255, 0.13)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(sx + 0.5, 0);
     ctx.lineTo(sx + 0.5, outH);
     ctx.stroke();
-
-    const label = String(Math.round(wx));
-    const padX = 4;
-    const textW = ctx.measureText(label).width;
-    const boxW = textW + padX * 2;
-    const boxH = fontSize + 6;
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-    ctx.fillRect(sx - boxW / 2, 3, boxW, boxH);
-    ctx.fillStyle = '#f8fafc';
-    ctx.textAlign = 'center';
-    ctx.fillText(label, sx, 3 + boxH / 2);
   }
 
-  const startY = Math.ceil(cropY / stepY) * stepY;
-  for (let wy = startY; wy <= cropY + cropH; wy += stepY) {
+  for (let r = firstRow; r <= lastRow + 1; r += lineStep) {
+    const wy = sceneY + r * g;
     const sy = Math.round((wy - cropY) * scale);
-    if (sy < 22 || sy > outH - 12) continue;
-
+    if (sy < 0 || sy > outH) continue;
+    ctx.strokeStyle = r % 5 === 0 ? 'rgba(255, 255, 255, 0.30)' : 'rgba(255, 255, 255, 0.13)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, sy + 0.5);
     ctx.lineTo(outW, sy + 0.5);
     ctx.stroke();
+  }
 
-    const label = String(Math.round(wy));
-    const padX = 4;
+  // Draw top column letters (A, B, C...) centered in each column
+  for (let c = firstCol; c <= lastCol; c++) {
+    if (c % labelStep !== 0) continue;
+    const cx = sceneX + (c + 0.5) * g;
+    const sx = Math.round((cx - cropX) * scale);
+    if (sx < 22 || sx > outW - 10) continue;
+
+    const label = colToLetters(c);
+    const padX = 3;
     const textW = ctx.measureText(label).width;
     const boxW = textW + padX * 2;
-    const boxH = fontSize + 6;
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-    ctx.fillRect(3, sy - boxH / 2, boxW, boxH);
+    const boxH = fontSize + 5;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.80)';
+    ctx.fillRect(sx - boxW / 2, 2, boxW, boxH);
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, sx, 2 + boxH / 2);
+  }
+
+  // Draw left row numbers (1, 2, 3...) centered in each row
+  for (let r = firstRow; r <= lastRow; r++) {
+    if (r % labelStep !== 0) continue;
+    const cy = sceneY + (r + 0.5) * g;
+    const sy = Math.round((cy - cropY) * scale);
+    if (sy < 22 || sy > outH - 10) continue;
+
+    const label = String(r + 1);
+    const padX = 3;
+    const textW = ctx.measureText(label).width;
+    const boxW = textW + padX * 2;
+    const boxH = fontSize + 5;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.80)';
+    ctx.fillRect(2, sy - boxH / 2, boxW, boxH);
     ctx.fillStyle = '#f8fafc';
     ctx.textAlign = 'left';
-    ctx.fillText(label, 3 + padX, sy);
+    ctx.fillText(label, 2 + padX, sy);
+  }
+
+  // Subtle interior Grid-of-Mark cell labels (e.g. E5, J10) so VLMs don't have to trace back to edges
+  const interiorStep = cellPx >= 42 ? 2 : cellPx >= 24 ? 3 : cellPx >= 14 ? 4 : 5;
+  const innerFontSize = Math.max(9, Math.min(11, fontSize - 1));
+  ctx.font = `bold ${innerFontSize}px monospace`;
+  ctx.textAlign = 'center';
+  for (let r = firstRow + 1; r <= lastRow; r++) {
+    if (r % interiorStep !== 0) continue;
+    const cy = sceneY + (r + 0.5) * g;
+    const sy = Math.round((cy - cropY) * scale);
+    if (sy < 28 || sy > outH - 18) continue;
+    for (let c = firstCol + 1; c <= lastCol; c++) {
+      if (c % interiorStep !== 0) continue;
+      const cx = sceneX + (c + 0.5) * g;
+      const sx = Math.round((cx - cropX) * scale);
+      if (sx < 30 || sx > outW - 22) continue;
+
+      const label = cellToLabel(c, r);
+      const textW = ctx.measureText(label).width;
+      const boxW = textW + 6;
+      const boxH = innerFontSize + 4;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+      ctx.fillRect(sx - boxW / 2, sy - boxH / 2, boxW, boxH);
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.82)';
+      ctx.fillText(label, sx, sy);
+    }
   }
 
   ctx.restore();
@@ -342,11 +402,13 @@ async function captureSceneSnapshot(game, payload = {}) {
     .trim()
     .toLowerCase();
   const focusTokenQuery = String(payload.focus_token || '').trim();
+  const hasExplicitCell = Boolean(payload.cell || payload.cell_range);
   const hasExplicitRegion =
-    payload.x !== undefined &&
-    payload.x !== null &&
-    payload.y !== undefined &&
-    payload.y !== null;
+    hasExplicitCell ||
+    (payload.x !== undefined &&
+      payload.x !== null &&
+      payload.y !== undefined &&
+      payload.y !== null);
 
   if (focusTokenQuery || hasExplicitRegion) {
     mode = 'region';
@@ -394,6 +456,30 @@ async function captureSceneSnapshot(game, payload = {}) {
       cropY = centerY - regH / 2;
       cropW = regW;
       cropH = regH;
+    } else if (payload.cell_range) {
+      const bounds = getSceneBounds(scene);
+      const rect = cellRangeToRect(bounds, payload.cell_range);
+      if (!rect) {
+        return { error: `Invalid cell_range: ${payload.cell_range}` };
+      }
+      cropX = rect.x;
+      cropY = rect.y;
+      cropW = Math.max(gridSize * 2, rect.width);
+      cropH = Math.max(gridSize * 2, rect.height);
+    } else if (payload.cell) {
+      const parsed = parseCellLabel(payload.cell);
+      if (!parsed) {
+        return { error: `Invalid cell label: ${payload.cell}` };
+      }
+      const centerX = sceneRectX + (parsed.col + 0.5) * gridSize;
+      const centerY = sceneRectY + (parsed.row + 0.5) * gridSize;
+      const radiusCells = Number(payload.radius_cells || 0);
+      const cw = radiusCells > 0 ? radiusCells * 2 * gridSize : regW;
+      const ch = radiusCells > 0 ? radiusCells * 2 * gridSize : regH;
+      cropX = centerX - cw / 2;
+      cropY = centerY - ch / 2;
+      cropW = cw;
+      cropH = ch;
     } else {
       cropX = Number(payload.x);
       cropY = Number(payload.y);
@@ -487,7 +573,7 @@ async function captureSceneSnapshot(game, payload = {}) {
   }
 
   if (payload.show_coordinates !== false) {
-    drawCoordinateOverlay(
+    drawChessboardGridOverlay(
       ctx,
       outW,
       outH,
@@ -496,12 +582,18 @@ async function captureSceneSnapshot(game, payload = {}) {
       cropW,
       cropH,
       scale,
+      sceneRectX,
+      sceneRectY,
       gridSize,
     );
   }
 
   const dataUrl = outCanvas.toDataURL(mimeType, quality);
   const parsed = parseDataUrl(dataUrl, mimeType);
+  const visFirstCol = Math.max(0, Math.floor((cropX - sceneRectX) / gridSize));
+  const visLastCol = Math.max(visFirstCol, Math.floor((cropX + cropW - sceneRectX - 1) / gridSize));
+  const visFirstRow = Math.max(0, Math.floor((cropY - sceneRectY) / gridSize));
+  const visLastRow = Math.max(visFirstRow, Math.floor((cropY + cropH - sceneRectY - 1) / gridSize));
 
   return {
     sceneId: scene.id,
@@ -518,6 +610,8 @@ async function captureSceneSnapshot(game, payload = {}) {
       width: Math.round(cropW),
       height: Math.round(cropH),
     },
+    gridOrigin: { x: Math.round(sceneRectX), y: Math.round(sceneRectY) },
+    visibleCellRange: `${cellToLabel(visFirstCol, visFirstRow)}:${cellToLabel(visLastCol, visLastRow)}`,
     gridSize,
     gridDistance: scene.grid?.distance ?? 5,
     gridUnits: scene.grid?.units ?? 'ft',

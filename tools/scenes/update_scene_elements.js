@@ -7,6 +7,58 @@ import {
   serializeSceneSummary,
 } from '../helpers.js';
 import { registerTool } from '../registry.js';
+import {
+  cellCenter,
+  cellRangeToRect,
+  cellToWorld,
+  getSceneBounds,
+  parseCellLabel,
+} from '../spatial_helpers.js';
+
+function expandRegionCellSpec(rawSpec, bounds) {
+  if (!rawSpec || typeof rawSpec !== 'object') return rawSpec;
+  const spec = { ...rawSpec };
+
+  const expandShape = (s) => {
+    if (!s || typeof s !== 'object') return s;
+    if (s.cell_range) {
+      const rect = cellRangeToRect(bounds, s.cell_range);
+      if (!rect) throw new Error(`Invalid region cell_range: ${s.cell_range}`);
+      return {
+        type: 'rectangle',
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        ...(s.rotation ? { rotation: Number(s.rotation) } : {}),
+        ...(s.hole ? { hole: true } : {}),
+      };
+    }
+    if (Array.isArray(s.cell_polygon) && s.cell_polygon.length >= 3) {
+      const pts = [];
+      for (const lbl of s.cell_polygon) {
+        const parsed = parseCellLabel(lbl);
+        if (!parsed) throw new Error(`Invalid cell in cell_polygon: ${lbl}`);
+        const ctr = cellCenter(bounds, parsed.col, parsed.row);
+        pts.push(Math.round(ctr.x), Math.round(ctr.y));
+      }
+      return {
+        type: 'polygon',
+        points: pts,
+        ...(s.hole ? { hole: true } : {}),
+      };
+    }
+    return s;
+  };
+
+  if (Array.isArray(spec.shapes)) {
+    spec.shapes = spec.shapes.map(expandShape);
+  } else if (spec.cell_range || Array.isArray(spec.cell_polygon)) {
+    spec.shapes = [expandShape(spec)];
+  }
+
+  return spec;
+}
 
 const SHAPE_TYPE_MAP = {
   r: 'r',
@@ -346,6 +398,12 @@ async function updateSceneElements(game, payload = {}) {
 
     // --- Regions ---
     if (scene.regions) {
+      const sceneBounds =
+        (Array.isArray(payload.regions_to_add) && payload.regions_to_add.length > 0) ||
+        (Array.isArray(payload.regions_to_update) && payload.regions_to_update.length > 0)
+          ? getSceneBounds(scene)
+          : null;
+
       if (payload.clear_all_regions && scene.regions.size > 0) {
         const allIds = scene.regions.map((r) => r.id);
         await scene.deleteEmbeddedDocuments('Region', allIds);
@@ -381,7 +439,8 @@ async function updateSceneElements(game, payload = {}) {
               error: `Region not found on scene "${scene.name}": ${spec.id ?? spec.query ?? spec.name}`,
             };
           }
-          const prepared = prepareRegionDocumentData(spec, true);
+          const expanded = expandRegionCellSpec(spec, sceneBounds);
+          const prepared = prepareRegionDocumentData(expanded, true);
           regionPatches.push({ _id: regionDoc.id, ...prepared });
         }
         if (regionPatches.length > 0) {
@@ -395,7 +454,7 @@ async function updateSceneElements(game, payload = {}) {
         payload.regions_to_add.length > 0
       ) {
         const regionDocs = payload.regions_to_add.map((r) =>
-          prepareRegionDocumentData(r, false),
+          prepareRegionDocumentData(expandRegionCellSpec(r, sceneBounds), false),
         );
         const created = await scene.createEmbeddedDocuments('Region', regionDocs);
         summary.regionsAdded += created.length;
@@ -404,6 +463,7 @@ async function updateSceneElements(game, payload = {}) {
 
     // --- Tokens (update / remove existing placed tokens) ---
     if (Array.isArray(payload.tokens_to_update) && payload.tokens_to_update.length > 0) {
+      const tokenBounds = getSceneBounds(scene);
       const tokenPatches = [];
       for (const spec of payload.tokens_to_update) {
         const tok = findEmbeddedToken(scene, spec.id ?? spec._id ?? spec.query);
@@ -413,6 +473,15 @@ async function updateSceneElements(game, payload = {}) {
           };
         }
         const patch = { _id: tok.id };
+        if (spec.cell) {
+          const parsed = parseCellLabel(spec.cell);
+          if (!parsed) {
+            return { error: `Invalid cell label for token update: ${spec.cell}` };
+          }
+          const pos = cellToWorld(tokenBounds, parsed.col, parsed.row);
+          patch.x = pos.x;
+          patch.y = pos.y;
+        }
         if (spec.x !== undefined) patch.x = Number(spec.x);
         if (spec.y !== undefined) patch.y = Number(spec.y);
         if (spec.elevation !== undefined) patch.elevation = Number(spec.elevation);

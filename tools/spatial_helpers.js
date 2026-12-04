@@ -85,6 +85,184 @@ export function worldToCell(bounds, x, y) {
   };
 }
 
+/**
+ * Convert 0-based column index to Excel-style letters (0 -> "A", 25 -> "Z", 26 -> "AA").
+ */
+export function colToLetters(col) {
+  let n = Math.max(0, Math.floor(Number(col) || 0));
+  let out = '';
+  do {
+    out = String.fromCharCode(65 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return out;
+}
+
+/**
+ * Convert Excel-style column letters to 0-based column index ("A" -> 0, "AA" -> 26).
+ */
+export function lettersToCol(letters) {
+  const s = String(letters ?? '').trim().toUpperCase();
+  if (!/^[A-Z]+$/.test(s)) return null;
+  let col = 0;
+  for (let i = 0; i < s.length; i++) {
+    col = col * 26 + (s.charCodeAt(i) - 64);
+  }
+  return col - 1;
+}
+
+/**
+ * Format 0-based (col, row) as a 1-indexed chessboard label (e.g. (0, 0) -> "A1", (7, 9) -> "H10").
+ */
+export function cellToLabel(col, row) {
+  return `${colToLetters(col)}${Math.max(0, Math.floor(Number(row) || 0)) + 1}`;
+}
+
+/**
+ * Parse a chessboard label like "H10" or "AA4" into 0-based { col, row }.
+ */
+export function parseCellLabel(raw) {
+  const m = String(raw ?? '').trim().toUpperCase().match(/^([A-Z]{1,3})(\d{1,4})$/);
+  if (!m) return null;
+  const col = lettersToCol(m[1]);
+  const row = Number(m[2]) - 1;
+  if (col === null || !Number.isInteger(row) || row < 0) return null;
+  return { col, row };
+}
+
+/**
+ * Parse a cell range like "H9:K11" or "H9-K11" (or a single cell "H9") into
+ * { minCol, minRow, maxCol, maxRow }.
+ */
+export function parseCellRange(raw) {
+  const str = String(raw ?? '').trim();
+  if (!str) return null;
+  const parts = str.split(/[:\-–—]+/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 1) {
+    const c = parseCellLabel(parts[0]);
+    if (!c) return null;
+    return { minCol: c.col, minRow: c.row, maxCol: c.col, maxRow: c.row };
+  }
+  if (parts.length === 2) {
+    const a = parseCellLabel(parts[0]);
+    const b = parseCellLabel(parts[1]);
+    if (!a || !b) return null;
+    return {
+      minCol: Math.min(a.col, b.col),
+      minRow: Math.min(a.row, b.row),
+      maxCol: Math.max(a.col, b.col),
+      maxRow: Math.max(a.row, b.row),
+    };
+  }
+  return null;
+}
+
+export function worldToCellLabel(bounds, x, y) {
+  const { col, row } = worldToCell(bounds, x, y);
+  return cellToLabel(col, row);
+}
+
+export function cellRangeToRect(bounds, rawRange) {
+  const parsed = typeof rawRange === 'string' ? parseCellRange(rawRange) : rawRange;
+  if (!parsed) return null;
+  const minCol = Math.max(0, Math.min(bounds.cols - 1, parsed.minCol));
+  const maxCol = Math.max(minCol, Math.min(bounds.cols - 1, parsed.maxCol));
+  const minRow = Math.max(0, Math.min(bounds.rows - 1, parsed.minRow));
+  const maxRow = Math.max(minRow, Math.min(bounds.rows - 1, parsed.maxRow));
+  const g = bounds.gridSize;
+  return {
+    x: bounds.sceneX + minCol * g,
+    y: bounds.sceneY + minRow * g,
+    width: (maxCol - minCol + 1) * g,
+    height: (maxRow - minRow + 1) * g,
+    minCol,
+    minRow,
+    maxCol,
+    maxRow,
+  };
+}
+
+/**
+ * Derive a clean human-readable landmark label from a tile texture path.
+ * E.g. "modules/fa/Ships/Merchant_Boat_01.webp" -> "Merchant Boat"
+ */
+export function deriveTileLabel(tile) {
+  const rawSrc = String(tile?.texture?.src || '').trim();
+  if (!rawSrc) return '';
+  let base = rawSrc.split(/[\\/]/).pop() || '';
+  try {
+    base = decodeURIComponent(base);
+  } catch (_) {}
+  base = base.replace(/\.[^.]+$/, '');
+  // Strip common trailing asset suffixes (_01, _2x2, _100px, _grid, _v2, _day, etc.)
+  base = base
+    .replace(/([_\-\s]+(v?\d+|0*\d+[x×]0*\d+|\d+px|\d+ppi|grid|gridless|web|hd|sd|thumb|copy))+$/i, '')
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  // Skip meaningless hash-like strings
+  if (!base || /^[0-9a-f]{12,}$/i.test(base.replace(/\s+/g, ''))) return '';
+  return base;
+}
+
+export function extractSceneTiles(scene, bounds) {
+  const tiles = [];
+  for (const t of scene.tiles || []) {
+    if (t.hidden) continue;
+    const x = Number(t.x || 0);
+    const y = Number(t.y || 0);
+    const width = Number(t.width || 0);
+    const height = Number(t.height || 0);
+    if (width <= 0 || height <= 0) continue;
+    const label = deriveTileLabel(t);
+    const cx = x + width / 2;
+    const cy = y + height / 2;
+    const rotation = Number(t.rotation || 0);
+    const elevation = Number(t.elevation || 0);
+    const overhead = Boolean(t.overhead || elevation > 0);
+    tiles.push({
+      id: t.id,
+      label: label || `Tile ${t.id}`,
+      hasReadableLabel: Boolean(label),
+      src: t.texture?.src || '',
+      x: Math.round(x),
+      y: Math.round(y),
+      width: Math.round(width),
+      height: Math.round(height),
+      area: width * height,
+      rotation,
+      elevation,
+      overhead,
+      bounds: {
+        x: Math.round(x),
+        y: Math.round(y),
+        width: Math.round(width),
+        height: Math.round(height),
+      },
+      center: { x: Math.round(cx), y: Math.round(cy) },
+      cell: worldToCellLabel(bounds, cx, cy),
+      shape: { type: 'rectangle', x, y, width, height, rotation },
+    });
+  }
+  // Largest tiles first (boats, roofs, bridges, platforms before tiny clutter)
+  tiles.sort((a, b) => b.area - a.area);
+  return tiles;
+}
+
+export function findTileInModel(model, query) {
+  const q = String(query ?? '').trim();
+  if (!q || !model?.tiles?.length) return null;
+  const direct = model.tiles.find((t) => t.id === q);
+  if (direct) return direct;
+  const lower = q.toLowerCase();
+  return (
+    model.tiles.find((t) => t.label.toLowerCase() === lower) ||
+    model.tiles.find((t) => t.label.toLowerCase().startsWith(lower)) ||
+    model.tiles.find((t) => t.label.toLowerCase().includes(lower)) ||
+    null
+  );
+}
+
 function orient(ax, ay, bx, by, cx, cy) {
   return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
 }
@@ -862,6 +1040,7 @@ export function buildSceneSpatialModel(scene) {
   const regionsBySpecificity = [...regions].sort(
     (a, b) => (a.cellsCount || 0) - (b.cellsCount || 0),
   );
+  const tiles = extractSceneTiles(scene, bounds);
 
   const regionsAtPoint = (x, y) => {
     const hits = [];
@@ -941,6 +1120,7 @@ export function buildSceneSpatialModel(scene) {
     regionsById,
     regionsBySpecificity,
     regionsAtPoint,
+    tiles,
   };
 }
 
@@ -1257,6 +1437,67 @@ export function resolvePlacementAnchor(scene, model, spec = {}) {
         source: `drawing:${drawing.text}`,
       };
     }
+    // 6. Scene tile landmark
+    const tile = findTileInModel(model, q);
+    if (tile) {
+      return {
+        x: tile.center.x,
+        y: tile.center.y,
+        roomId: model.roomAtPoint(tile.center.x, tile.center.y),
+        source: `tile:${tile.label}`,
+      };
+    }
+
+    // 7. Chessboard cell label passed in `near` (e.g. near: "H10")
+    const nearCell = parseCellLabel(q);
+    if (nearCell) {
+      const ctr = cellCenter(bounds, nearCell.col, nearCell.row);
+      return {
+        x: ctr.x,
+        y: ctr.y,
+        roomId: model.roomAtPoint(ctr.x, ctr.y),
+        source: `cell:${cellToLabel(nearCell.col, nearCell.row)}`,
+      };
+    }
+  }
+
+  if (spec.cell) {
+    const parsed = parseCellLabel(spec.cell);
+    if (parsed) {
+      const ctr = cellCenter(bounds, parsed.col, parsed.row);
+      return {
+        x: ctr.x,
+        y: ctr.y,
+        roomId: model.roomAtPoint(ctr.x, ctr.y),
+        source: `cell:${cellToLabel(parsed.col, parsed.row)}`,
+      };
+    }
+  }
+
+  if (spec.cell_range) {
+    const rect = cellRangeToRect(bounds, spec.cell_range);
+    if (rect) {
+      const cx = rect.x + rect.width / 2;
+      const cy = rect.y + rect.height / 2;
+      return {
+        x: cx,
+        y: cy,
+        roomId: model.roomAtPoint(cx, cy),
+        source: `cell_range:${spec.cell_range}`,
+      };
+    }
+  }
+
+  if (spec.on_tile || spec.tile) {
+    const tile = findTileInModel(model, spec.on_tile ?? spec.tile);
+    if (tile) {
+      return {
+        x: tile.center.x,
+        y: tile.center.y,
+        roomId: model.roomAtPoint(tile.center.x, tile.center.y),
+        source: `tile:${tile.label}`,
+      };
+    }
   }
 
   if (spec.x !== undefined && spec.x !== null && spec.y !== undefined && spec.y !== null) {
@@ -1295,12 +1536,74 @@ export function findSmartTokenPositions(scene, model, spec, count, tokW, tokH, o
   const avoidOverlap = spec.avoid_overlap !== false;
   const requireLos = Boolean(spec.require_los);
   const lightingPref = String(spec.lighting || 'any').trim().toLowerCase();
-  const hasExplicitPoint = Boolean(spec.near) || (spec.x !== undefined && spec.x !== null);
+  const hasExplicitPoint =
+    Boolean(spec.near) ||
+    Boolean(spec.cell) ||
+    (spec.x !== undefined && spec.x !== null);
+  const hasAreaTarget = Boolean(
+    spec.room || spec.region || spec.cell_range || spec.on_tile || spec.tile,
+  );
   const formation = String(
-    spec.formation || ((spec.room || spec.region) && !hasExplicitPoint ? 'spread' : 'cluster'),
+    spec.formation || (hasAreaTarget && !hasExplicitPoint ? 'spread' : 'cluster'),
   )
     .trim()
     .toLowerCase();
+
+  // Direct chessboard cell list: `cells: ["H10", "I10", "J10"]`
+  if (Array.isArray(spec.cells) && spec.cells.length > 0) {
+    const cwDirect = Math.max(1, Math.ceil(tokW));
+    const chDirect = Math.max(1, Math.ceil(tokH));
+    const positions = [];
+    const directWarnings = [];
+    for (let i = 0; i < Math.min(count, spec.cells.length); i++) {
+      const parsed = parseCellLabel(spec.cells[i]);
+      if (!parsed) {
+        directWarnings.push(`Invalid cell label "${spec.cells[i]}".`);
+        continue;
+      }
+      const c = Math.max(0, Math.min(bounds.cols - cwDirect, parsed.col));
+      const r = Math.max(0, Math.min(bounds.rows - chDirect, parsed.row));
+      const px = bounds.sceneX + c * g;
+      const py = bounds.sceneY + r * g;
+      const pcx = px + (tokW * g) / 2;
+      const pcy = py + (tokH * g) / 2;
+      for (let dc = 0; dc < cwDirect; dc++) {
+        for (let dr = 0; dr < chDirect; dr++) {
+          occupiedSet.add(`${c + dc},${r + dr}`);
+        }
+      }
+      positions.push({
+        x: Math.round(px),
+        y: Math.round(py),
+        cell: cellToLabel(c, r),
+        room: model.roomAtPoint(pcx, pcy),
+        regions: model.regionsAtPoint ? model.regionsAtPoint(pcx, pcy).map((reg) => reg.name) : [],
+      });
+    }
+    if (positions.length >= count) {
+      return { positions: positions.slice(0, count), warnings: directWarnings };
+    }
+    // If more tokens requested than valid `cells` provided, fill remaining around last cell
+    const remainingCount = count - positions.length;
+    const fallbackSpec = {
+      ...spec,
+      cells: undefined,
+      cell: positions.length > 0 ? positions[positions.length - 1].cell : spec.cell,
+    };
+    const extra = findSmartTokenPositions(
+      scene,
+      model,
+      fallbackSpec,
+      remainingCount,
+      tokW,
+      tokH,
+      occupiedSet,
+    );
+    return {
+      positions: [...positions, ...extra.positions],
+      warnings: [...directWarnings, ...extra.warnings],
+    };
+  }
 
   // If caller explicitly disabled all smart checks and gave exact x/y, place directly
   if (
@@ -1319,6 +1622,7 @@ export function findSmartTokenPositions(scene, model, spec, count, tokW, tokH, o
       positions.push({
         x: px,
         y: py,
+        cell: worldToCellLabel(bounds, pcx, pcy),
         room: model.roomAtPoint(pcx, pcy),
         regions: model.regionsAtPoint ? model.regionsAtPoint(pcx, pcy).map((r) => r.name) : [],
       });
@@ -1335,6 +1639,41 @@ export function findSmartTokenPositions(scene, model, spec, count, tokW, tokH, o
     targetRegion = findRegionInModel(model, spec.region);
     if (!targetRegion) {
       warnings.push(`Region "${spec.region}" not found on scene; falling back to open placement.`);
+    }
+  } else if (spec.cell_range) {
+    const rect = cellRangeToRect(bounds, spec.cell_range);
+    if (rect) {
+      targetRegion = {
+        id: `cell_range:${spec.cell_range}`,
+        name: `cell_range ${spec.cell_range}`,
+        rawBounds: {
+          minX: rect.x,
+          minY: rect.y,
+          maxX: rect.x + rect.width,
+          maxY: rect.y + rect.height,
+        },
+        shapes: [{ type: 'rectangle', x: rect.x, y: rect.y, width: rect.width, height: rect.height, hole: false }],
+      };
+    } else {
+      warnings.push(`Invalid cell_range "${spec.cell_range}".`);
+    }
+  } else if (spec.on_tile || spec.tile) {
+    const tileQuery = spec.on_tile ?? spec.tile;
+    const tile = findTileInModel(model, tileQuery);
+    if (tile) {
+      targetRegion = {
+        id: `tile:${tile.id}`,
+        name: `tile ${tile.label}`,
+        rawBounds: {
+          minX: tile.bounds.x - tile.bounds.width,
+          minY: tile.bounds.y - tile.bounds.height,
+          maxX: tile.bounds.x + tile.bounds.width * 2,
+          maxY: tile.bounds.y + tile.bounds.height * 2,
+        },
+        shapes: [{ ...tile.shape, hole: false }],
+      };
+    } else {
+      warnings.push(`Tile "${tileQuery}" not found on scene; falling back to open placement.`);
     }
   } else if (spec.room && !matchedRoom) {
     targetRegion = findRegionInModel(model, spec.room);
@@ -1654,6 +1993,7 @@ export function findSmartTokenPositions(scene, model, spec, count, tokW, tokH, o
     positions: chosen.map((p) => ({
       x: Math.round(p.x),
       y: Math.round(p.y),
+      cell: cellToLabel(p.col, p.row),
       room: model.roomAtPoint(p.cx, p.cy),
       regions: model.regionsAtPoint ? model.regionsAtPoint(p.cx, p.cy).map((r) => r.name) : [],
     })),

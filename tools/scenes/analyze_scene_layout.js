@@ -2,7 +2,9 @@ import { findScene } from '../helpers.js';
 import { registerTool } from '../registry.js';
 import {
   buildSceneSpatialModel,
+  cellToLabel,
   renderAsciiMap,
+  worldToCellLabel,
 } from '../spatial_helpers.js';
 
 function analyzeSceneLayout(game, payload = {}) {
@@ -31,6 +33,7 @@ function analyzeSceneLayout(game, payload = {}) {
       cells: r.cellsCount,
       bounds: r.bounds,
       center: r.center,
+      centerCell: worldToCellLabel(bounds, r.center.x + bounds.gridSize / 2, r.center.y + bounds.gridSize / 2),
       lit: r.lit,
       openSpots: r.sampleOpenSpots,
     };
@@ -50,6 +53,7 @@ function analyzeSceneLayout(game, payload = {}) {
       cells: reg.cellsCount,
       bounds: reg.bounds,
       center: reg.center,
+      centerCell: worldToCellLabel(bounds, reg.center.x + bounds.gridSize / 2, reg.center.y + bounds.gridSize / 2),
       openSpots: reg.sampleOpenSpots,
     };
     if (reg.elevation) entry.elevation = reg.elevation;
@@ -69,6 +73,7 @@ function analyzeSceneLayout(game, payload = {}) {
       name: t.name,
       x: Math.round(Number(t.x)),
       y: Math.round(Number(t.y)),
+      cell: worldToCellLabel(bounds, cx, cy),
       room: model.roomAtPoint(cx, cy),
     };
     if (hitRegions.length > 0) entry.regions = hitRegions;
@@ -91,6 +96,7 @@ function analyzeSceneLayout(game, payload = {}) {
       height: bounds.sceneHeight,
       cols: bounds.cols,
       rows: bounds.rows,
+      gridRange: `A1:${cellToLabel(bounds.cols - 1, bounds.rows - 1)}`,
     },
     grid: {
       size: bounds.gridSize,
@@ -109,6 +115,22 @@ function analyzeSceneLayout(game, payload = {}) {
 
   if (projectedRegions.length > 0) {
     out.regions = projectedRegions;
+  }
+
+  const namedTiles = (model.tiles || []).filter((t) => t.hasReadableLabel).slice(0, 40);
+  if (namedTiles.length > 0) {
+    out.tiles = namedTiles.map((t) => {
+      const entry = {
+        id: t.id,
+        label: t.label,
+        cell: t.cell,
+        bounds: t.bounds,
+        center: t.center,
+      };
+      if (t.overhead) entry.overhead = true;
+      if (t.elevation) entry.elevation = t.elevation;
+      return entry;
+    });
   }
 
   if (model.rooms.length <= 1) {

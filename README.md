@@ -42,7 +42,7 @@ Configure via environment variables or a local `.env` file (do not commit `.env`
 - **Compendiums & Journals:** `list_compendiums`, `manage_compendium_pack`, `update_compendium_entries`, `search_compendium`, `import_from_compendium`, `list_journals`, `read_journal`, `create_or_update_journal`
 - **Rolls, Tables & Chat:** `roll_dice`, `create_and_roll_table`, `send_chat_message`
 - **Reference (`@mcp.tool` + `@mcp.resource`):** `get_reference` (for Gemini and clients without MCP Resources), `foundry://reference/dnd5e-schemas`, `foundry://reference/scene-elements`
-- **Prompts (`@mcp.prompt`):** `prep_encounter`, `session_recap`
+- **Prompts (`@mcp.prompt`):** `prep_encounter`, `label_scene_regions`, `session_recap`
 
 Every tool declares MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), failures are returned with `isError=true`, and `optimize_schemas_for_gemini(mcp)` strips Pydantic `title` and unwraps nullable `anyOf` (while preserving `additionalProperties`) from `tools/list` for clean Gemini function calling.
 

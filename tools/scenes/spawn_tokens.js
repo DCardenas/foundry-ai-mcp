@@ -34,7 +34,10 @@ async function spawnTokens(game, payload = {}) {
     const actor = findActor(game, spec.actor);
     if (!actor) return { error: `Actor not found for spawn: ${spec.actor}` };
 
-    const count = Math.max(1, Number(spec.count || 1));
+    const count = Math.max(
+      1,
+      Number(spec.count || (Array.isArray(spec.cells) && spec.cells.length > 0 ? spec.cells.length : 1)),
+    );
     const proto = actor.prototypeToken?.toObject
       ? actor.prototypeToken.toObject()
       : {};
@@ -106,6 +109,7 @@ async function spawnTokens(game, payload = {}) {
       });
       tokenDocs.push(baseToken);
       placementMeta.push({
+        cell: pos.cell || '',
         room: pos.room,
         regions: pos.regions || [],
         img: resolvedImgs[i] || '',
@@ -124,6 +128,7 @@ async function spawnTokens(game, payload = {}) {
         y: t.y,
         hidden: t.hidden,
       };
+      if (placementMeta[idx]?.cell) entry.cell = placementMeta[idx].cell;
       if (placementMeta[idx]?.room) entry.room = placementMeta[idx].room;
       if (placementMeta[idx]?.regions?.length > 0) {
         entry.regions = placementMeta[idx].regions;

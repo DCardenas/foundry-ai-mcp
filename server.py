@@ -510,11 +510,12 @@ def reference_scene_elements() -> str:
         "- `notes`: `{'x': int, 'y': int, 'journal': 'Name or ID', 'page': 'Title or ID', 'label': str, 'icon': 'icons/svg/book.svg', 'icon_size': 40, 'text_color': '#ffffff', 'global': False}` (include `'id'` or `'query'` on update).\n"
         "- `drawings`: `{'x': int, 'y': int, 'width': 200, 'height': 80, 'shape_type': 'rectangle'|'ellipse'|'polygon', 'points': [...], 'text': str, 'font_size': 32, 'text_color': '#ffffff', 'stroke_color': '#ffffff', 'fill_color': '#000000', 'fill_alpha': 0.25, 'hidden': False}`.\n"
         "- `tiles`: `{'src': 'path/to/tile.webp', 'x': int, 'y': int, 'width': 200, 'height': 200, 'elevation': 0, 'overhead': False, 'rotation': 0, 'alpha': 1.0, 'hidden': False}`.\n"
-        "- `regions`: `{'name': 'Water', 'color': '#3b82f6', 'elevation': {'bottom': None, 'top': None}, 'shapes': [{'type': 'rectangle', 'x': int, 'y': int, 'width': int, 'height': int, 'rotation': 0, 'hole': False}, {'type': 'ellipse', 'x': int, 'y': int, 'radiusX': int, 'radiusY': int}, {'type': 'polygon', 'points': [x1, y1, ...]}]}` (include `'id'`/`'query'` on update).\n"
-        "- `tokens` (update): `{'query': 'Name or ID', 'x': int, 'y': int, 'elevation': 0, 'rotation': 0, 'width': 1, 'height': 1, 'hidden': False, 'disposition': -1|0|1, 'new_name': str}`.\n\n"
-        "## Smart Token Placement (`analyze_scene_layout`, `spawn_tokens`)\n"
-        "- Call `analyze_scene_layout()` first to discover padding-aware playable bounds, wall-bounded rooms (`R1`, `R2`, ...), Foundry Scene Regions (e.g. water, boats, open buildings, hazard zones), doors, lighting, open spots, and an ASCII grid map (lowercase `a-z` = regions).\n"
-        "- Each `spawn_tokens` entry supports: `{'actor': 'Name/ID', 'count': 1, 'region': 'Region Name/ID', 'avoid_regions': ['Water'], 'room': 'R1 or label', 'near': 'Token/Region/Note/Room/nw|n|ne|w|center|e|sw|s|se', 'x': int, 'y': int, 'distance_ft': 20, 'min_distance_ft': 10, 'max_distance_ft': 40, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'same_room': True, 'require_los': False, 'lighting': 'any'|'lit'|'dark', 'avoid_walls': True, 'avoid_overlap': True, 'snap_to_grid': True, 'token_img': 'path.webp', 'fa_token': 'goblin archer', 'fa_folder': str, 'update_actor_token': False, 'hidden': False, 'name': str}`.\n"
+        "- `regions`: `{'name': 'Water', 'color': '#3b82f6', 'cell_range': 'A8:T15'}` or `'cell_polygon': ['H9','K9','L10','K12','H12']` or `'shapes': [{'type': 'rectangle'|'ellipse'|'polygon', ...}]` (include `'id'`/`'query'` on update).\n"
+        "- `tokens` (update): `{'query': 'Name or ID', 'cell': 'H10', 'x': int, 'y': int, 'elevation': 0, 'rotation': 0, 'width': 1, 'height': 1, 'hidden': False, 'disposition': -1|0|1, 'new_name': str}`.\n\n"
+        "## Smart Token Placement (`analyze_scene_layout`, `capture_scene_snapshot`, `spawn_tokens`)\n"
+        "- Call `analyze_scene_layout()` first to discover playable bounds (`gridRange` like `A1:T15`), wall-bounded rooms (`R1`, `R2`, ...), Foundry Regions, named scene Tiles (boats/roofs/bridges), doors, lighting, and an ASCII grid map (`a-z` = regions).\n"
+        "- For open/wall-less maps without regions, call `capture_scene_snapshot()` to view the chessboard-labeled grid (`A1`, `B2`, ...) and read exact cell coordinates directly, or zoom in with `region={'cell_range': 'G8:M13'}`.\n"
+        "- Each `spawn_tokens` entry supports: `{'actor': 'Name/ID', 'count': 1, 'cell': 'H10', 'cells': ['H10','I10'], 'cell_range': 'H9:K11', 'region': 'Region Name/ID', 'avoid_regions': ['Water'], 'on_tile': 'Tile Label', 'room': 'R1 or label', 'near': 'Token/Region/Tile/Note/Room/Cell/quadrant', 'x': int, 'y': int, 'distance_ft': 20, 'min_distance_ft': 10, 'max_distance_ft': 40, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'same_room': True, 'require_los': False, 'lighting': 'any'|'lit'|'dark', 'avoid_walls': True, 'avoid_overlap': True, 'snap_to_grid': True, 'token_img': 'path.webp', 'fa_token': 'goblin archer', 'fa_folder': str, 'update_actor_token': False, 'hidden': False, 'name': str}`.\n"
     )
 
 
@@ -525,9 +526,23 @@ def prep_encounter(journal_name: str, party_level: int = 3, party_size: int = 4)
         f"Prepare a D&D 5e encounter for {party_size} level-{party_level} characters.\n"
         f"1. Call read_journal(journal_name_or_id='{journal_name}') and identify the creatures and setting.\n"
         "2. Use search_compendium to find matching Actor statblocks; import_from_compendium any that are missing.\n"
-        "3. Call analyze_scene_layout() to inspect rooms, regions (water, boats, buildings, zones), walls, notes, and existing tokens, then spawn_tokens using `region`/`avoid_regions`/`room`/`near`/`formation` at sensible open grid positions (hidden=True).\n"
-        "4. Call manage_combat(action='create_encounter') with the spawned token names.\n"
+        "3. Call analyze_scene_layout() to inspect rooms, regions, named tiles, walls, notes, and tokens. If the map lacks walls/regions, call capture_scene_snapshot() to read the chessboard grid (`A1`, `H10`, ...).\n"
+        "4. Call spawn_tokens using `region`/`avoid_regions`/`on_tile`/`cell`/`cell_range`/`room`/`near`/`formation` at sensible open grid positions (hidden=True), then verify placement if needed.\n"
+        "5. Call manage_combat(action='create_encounter') with the spawned token names.\n"
         "Summarize the encounter difficulty and token placements. Ask before revealing hidden tokens."
+    )
+
+
+@mcp.prompt()
+def label_scene_regions(scene_name_or_id: str = "") -> str:
+    """Visually inspect a scene snapshot and auto-create Foundry Regions for terrain, water, boats, and open buildings."""
+    target = f"scene '{scene_name_or_id}'" if scene_name_or_id else "the active scene"
+    return (
+        f"Auto-label Foundry Scene Regions on {target} so future token placement is accurate.\n"
+        f"1. Call analyze_scene_layout(scene_name_or_id='{scene_name_or_id}') and capture_scene_snapshot(scene_name_or_id='{scene_name_or_id}') to inspect existing regions and the chessboard-labeled map (`A1`, `B2`, ...).\n"
+        "2. Identify major semantic areas that lack explicit walls: water/rivers/lava, boats/ships, piers/bridges, open buildings/tents, roads, rooftops, or hazard zones.\n"
+        "3. Call update_scene_elements(add={'regions': [...]}) using `cell_range` (e.g. `'H9:K11'`) or `cell_polygon` (e.g. `['A8','T8','T15','A15']`) with distinct colors and clear names. Do not duplicate existing regions.\n"
+        "4. Take a follow-up capture_scene_snapshot() so the GM can visually verify the new region outlines and tweak any edges if needed."
     )
 
 
@@ -1082,7 +1097,7 @@ async def analyze_scene_layout(
     include_ascii_map: bool = True,
     max_rooms: int = 20,
 ) -> CallToolResult:
-    """Analyze a scene's playable bounds, wall-bounded rooms, Foundry Regions (water, boats, buildings, zones), doors, lighting, open spawn spots, and an optional ASCII map for token placement."""
+    """Analyze a scene's playable bounds (`gridRange` like `A1:T15`), rooms, Foundry Regions, named Tiles (boats/roofs/bridges), doors, lighting, open spots, and an optional ASCII map for token placement."""
     return to_tool_result(
         await execute_in_foundry(
             "analyze_scene_layout",
@@ -1124,8 +1139,8 @@ async def spawn_tokens(
     spawns: list[dict[str, Any]],
     scene_name_or_id: str = "",
 ) -> CallToolResult:
-    """Spawn tokens onto a scene (active scene if empty) with grid-snapping, wall/region/overlap avoidance, and optional FA art.
-    Each entry: `{'actor': 'Name/ID', 'count': 1, 'region': 'Region Name/ID', 'avoid_regions': ['Water'], 'room': 'R1/label', 'near': 'Token/Region/Note/quadrant', 'x': int, 'y': int, 'distance_ft': int, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'token_img': 'path.webp', 'fa_token': 'goblin', 'hidden': False, 'name': str}`.
+    """Spawn tokens onto a scene (active if empty) with grid-snapping, wall/region/overlap avoidance, and optional FA art.
+    Each entry: `{'actor': 'Name/ID', 'count': 1, 'cell': 'H10', 'cells': ['H10','I10'], 'cell_range': 'H9:K11', 'region': 'Name/ID', 'avoid_regions': ['Water'], 'on_tile': 'Boat', 'room': 'R1/label', 'near': 'Token/Region/Tile/Cell/quadrant', 'x': int, 'y': int, 'distance_ft': int, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'fa_token': 'goblin', 'hidden': False}`.
     """
     return to_tool_result(
         await execute_in_foundry(
@@ -1382,11 +1397,11 @@ async def capture_scene_snapshot(
     scene_name_or_id: str = "",
     mode: Literal["scene", "viewport", "region"] = "scene",
     focus_token: str = "",
-    region: dict[str, int] | None = None,
+    region: dict[str, Any] | None = None,
     options: dict[str, Any] | None = None,
 ) -> CallToolResult:
-    """Capture a visual snapshot of a scene as MCP `ImageContent` plus a shareable `markdownImage` URL.
-    - `region`: `{'x': int, 'y': int, 'width': int, 'height': int}` for `'region'` mode (or set `focus_token` for tactical crop).
+    """Capture a visual snapshot of a scene with chessboard grid labels (`A1`, `H10`, ...) as MCP `ImageContent` plus a `markdownImage` URL.
+    - `region`: `{'cell': 'H10', 'radius_cells': 5}`, `{'cell_range': 'G8:M13'}`, or `{'x', 'y', 'width', 'height'}` (or set `focus_token`).
     - `options`: `{'max_dimension': 1024, 'image_format': 'jpeg'|'webp'|'png', 'show_coordinates': True, 'show_token_labels': True, 'show_regions': True, 'include_padding': False, 'switch_view': True}`.
     """
     opts = options or {}
@@ -1403,7 +1418,7 @@ async def capture_scene_snapshot(
         "include_padding": opts.get("include_padding", False),
         "switch_view": opts.get("switch_view", True),
     }
-    for key in ("x", "y", "width", "height"):
+    for key in ("x", "y", "width", "height", "cell", "cell_range", "radius_cells"):
         if reg.get(key) is not None:
             payload[key] = reg[key]
 
