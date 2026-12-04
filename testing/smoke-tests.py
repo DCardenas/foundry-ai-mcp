@@ -261,6 +261,7 @@ def main() -> int:
         ("list_scenes", {"folder_name": "", "navigation_only": False}),
         ("get_scene", {"scene_name_or_id": ""}),
         ("get_scene", {"scene_name_or_id": "", "include": ["walls", "lights"]}),
+        ("analyze_scene_layout", {"scene_name_or_id": "", "include_ascii_map": True}),
         ("capture_scene_snapshot", {"scene_name_or_id": "", "options": {"max_dimension": 640, "switch_view": False}}),
         ("get_combat_tracker", {}),
         ("list_actors", {"actor_type": "", "limit": 20}),

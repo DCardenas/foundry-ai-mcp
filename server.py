@@ -157,6 +157,7 @@ READ_ONLY_ACTIONS = {
     "read_journal",
     "list_scenes",
     "get_scene",
+    "analyze_scene_layout",
 }
 
 
@@ -507,7 +508,10 @@ def reference_scene_elements() -> str:
         "- `notes`: `{'x': int, 'y': int, 'journal': 'Name or ID', 'page': 'Title or ID', 'label': str, 'icon': 'icons/svg/book.svg', 'icon_size': 40, 'text_color': '#ffffff', 'global': False}` (include `'id'` or `'query'` on update).\n"
         "- `drawings`: `{'x': int, 'y': int, 'width': 200, 'height': 80, 'shape_type': 'rectangle'|'ellipse'|'polygon', 'points': [...], 'text': str, 'font_size': 32, 'text_color': '#ffffff', 'stroke_color': '#ffffff', 'fill_color': '#000000', 'fill_alpha': 0.25, 'hidden': False}`.\n"
         "- `tiles`: `{'src': 'path/to/tile.webp', 'x': int, 'y': int, 'width': 200, 'height': 200, 'elevation': 0, 'overhead': False, 'rotation': 0, 'alpha': 1.0, 'hidden': False}`.\n"
-        "- `tokens` (update): `{'query': 'Name or ID', 'x': int, 'y': int, 'elevation': 0, 'rotation': 0, 'width': 1, 'height': 1, 'hidden': False, 'disposition': -1|0|1, 'new_name': str}`.\n"
+        "- `tokens` (update): `{'query': 'Name or ID', 'x': int, 'y': int, 'elevation': 0, 'rotation': 0, 'width': 1, 'height': 1, 'hidden': False, 'disposition': -1|0|1, 'new_name': str}`.\n\n"
+        "## Smart Token Placement (`analyze_scene_layout`, `spawn_tokens`)\n"
+        "- Call `analyze_scene_layout()` first to discover padding-aware playable bounds, wall-bounded rooms (`R1`, `R2`, ...) with note/drawing labels, doors, lighting, open spots, and an ASCII grid map.\n"
+        "- Each `spawn_tokens` entry supports: `{'actor': 'Name/ID', 'count': 1, 'room': 'R1 or label', 'near': 'Token/Note/Room/nw|n|ne|w|center|e|sw|s|se', 'x': int, 'y': int, 'distance_ft': 20, 'min_distance_ft': 10, 'max_distance_ft': 40, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'same_room': True, 'require_los': False, 'lighting': 'any'|'lit'|'dark', 'avoid_walls': True, 'avoid_overlap': True, 'snap_to_grid': True, 'hidden': False, 'name': str}`.\n"
     )
 
 
@@ -518,7 +522,7 @@ def prep_encounter(journal_name: str, party_level: int = 3, party_size: int = 4)
         f"Prepare a D&D 5e encounter for {party_size} level-{party_level} characters.\n"
         f"1. Call read_journal(journal_name_or_id='{journal_name}') and identify the creatures and setting.\n"
         "2. Use search_compendium to find matching Actor statblocks; import_from_compendium any that are missing.\n"
-        "3. Call get_scene() to check dimensions and existing tokens, then spawn_tokens at sensible grid positions (hidden=True).\n"
+        "3. Call analyze_scene_layout() to inspect rooms, walls, notes, and existing tokens, then spawn_tokens using `room`/`near`/`formation` at sensible open grid positions (hidden=True).\n"
         "4. Call manage_combat(action='create_encounter') with the spawned token names.\n"
         "Summarize the encounter difficulty and token placements. Ask before revealing hidden tokens."
     )
@@ -1069,12 +1073,33 @@ async def get_scene(
     )
 
 
+@mcp.tool(annotations=READ_ONLY)
+async def analyze_scene_layout(
+    scene_name_or_id: str = "",
+    include_ascii_map: bool = True,
+    max_rooms: int = 20,
+) -> CallToolResult:
+    """Analyze a scene's playable bounds, wall-bounded rooms (labeled by notes/drawings), doors, lighting, open spawn spots, and an optional compact ASCII map for vision-free token placement."""
+    return to_tool_result(
+        await execute_in_foundry(
+            "analyze_scene_layout",
+            {
+                "query": scene_name_or_id,
+                "include_ascii_map": include_ascii_map,
+                "max_rooms": max_rooms,
+            },
+        )
+    )
+
+
 @mcp.tool(annotations=ADDITIVE)
 async def spawn_tokens(
     spawns: list[dict[str, Any]],
     scene_name_or_id: str = "",
 ) -> CallToolResult:
-    """Spawn tokens onto a scene (active scene if empty). Each entry in `spawns`: `{'actor': 'Name/ID', 'count': 1, 'x': 1000, 'y': 1000, 'hidden': False, 'name': 'Optional Label'}`."""
+    """Spawn tokens onto a scene (active scene if empty) with automatic grid-snapping and wall/overlap avoidance.
+    Each entry in `spawns`: `{'actor': 'Name/ID', 'count': 1, 'room': 'R1/label', 'near': 'Token/Note/quadrant', 'x': int, 'y': int, 'distance_ft': int, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'require_los': False, 'lighting': 'any'|'lit'|'dark', 'hidden': False, 'name': str}`.
+    """
     return to_tool_result(
         await execute_in_foundry(
             "spawn_tokens",
@@ -1283,6 +1308,7 @@ async def delete_scene(
 
 SNAPSHOT_TTL_SECONDS = 900
 SNAPSHOT_MAX_ITEMS = 25
+SNAPSHOT_URL_PREFIX = "/" + (os.getenv("SNAPSHOT_URL_PREFIX", "/mcp/snapshots").strip().strip("/") or "mcp/snapshots")
 SNAPSHOT_CACHE: dict[str, dict[str, Any]] = {}
 
 
@@ -1305,7 +1331,7 @@ def _store_snapshot(raw_bytes: bytes, mime_type: str) -> str:
         "created_at": now,
         "expires_at": now + SNAPSHOT_TTL_SECONDS,
     }
-    return f"{PUBLIC_BASE_URL}/snapshots/{filename}"
+    return f"{PUBLIC_BASE_URL}{SNAPSHOT_URL_PREFIX}/{filename}"
 
 
 @mcp.tool(annotations=PATCH)
@@ -1416,6 +1442,7 @@ def optimize_schemas_for_gemini(server_inst: MCPServer) -> None:
 optimize_schemas_for_gemini(mcp)
 
 
+@mcp.custom_route("/mcp/snapshots/{filename}", methods=["GET"])
 @mcp.custom_route("/snapshots/{filename}", methods=["GET"])
 async def serve_snapshot(request: Request) -> Response:
     filename = request.path_params.get("filename", "")
@@ -1625,7 +1652,10 @@ class McpAsgiMiddleware:
         path = scope.get("path", "")
         method = scope.get("method", "GET").upper()
 
-        if path.startswith("/mcp"):
+        is_mcp_rpc = path == "/mcp" or (
+            path.startswith("/mcp/") and not path.startswith("/mcp/snapshots/")
+        )
+        if is_mcp_rpc:
             auth = ""
             filtered_headers = []
             for k, v in scope.get("headers", []):

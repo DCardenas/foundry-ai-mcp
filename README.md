@@ -18,11 +18,12 @@ Configure via environment variables or a local `.env` file (do not commit `.env`
 - `PUBLIC_BASE_URL` — Public HTTPS base URL of the server (e.g., `https://your-domain.example`).
 - `FOUNDRY_OAUTH_CLIENT_ID` / `FOUNDRY_OAUTH_CLIENT_SECRET` — OAuth client credentials used during authorization/token exchange (the server warns if the built-in default secret is used).
 - `OAUTH_ALLOWED_REDIRECT_URIS` — Comma-separated redirect URIs `/authorize` may redirect to (exact match, or prefix ending in `*`). For Gemini custom MCP connectors, e.g. `https://vertexaisearch.cloud.google.com/oauth-redirect,https://gemini.google.com/*`. If unset, any URI is allowed and each one is logged so you can add it.
-- `OAUTH_REQUIRE_PKCE` — Set to `1` to require PKCE `code_challenge` on `/authorize` (default `0` so confidential Gemini clients without PKCE enabled keep working; when `code_challenge` *is* sent, PKCE verification is always enforced).
+- `OAUTH_REQUIRE_PKCE` — Set to `1` to require PKCE `code_challenge` on `/authorize` (default `0` so confidential Gemini clients without PKCE enabled keep working; when `code_challenge` _is_ sent, PKCE verification is always enforced).
 - `FOUNDRY_BRIDGE_TOKEN` — Shared secret required as `X-Bridge-Token` on `/poll`, `/result`, and `/health`. Paste the same value into **Game Settings → Configure Settings → AI Game Master Companion → MCP Bridge Token** in the GM's browser (stored client-side only).
 - `FOUNDRY_BRIDGE_BATCH_SIZE` — Max commands returned per `/poll?batch=1` (default `10`).
 - `MAX_IMAGE_BYTES` — Size cap for server-side image downloads (default 15 MB).
 - `IMAGE_FETCH_ALLOW_PRIVATE` — Set to `1` to allow image URLs on private/LAN addresses (blocked by default for SSRF protection).
+- `SNAPSHOT_URL_PREFIX` — Public URL path prefix for temporary scene snapshots (default `/mcp/snapshots`; `/snapshots/{file}` is also served as an alias).
 
 ## Authentication & Transport
 
@@ -36,7 +37,7 @@ Configure via environment variables or a local `.env` file (do not commit `.env`
 
 ## Exposed MCP Tools & Resources
 
-- **Scene & Combat:** `list_scenes`, `get_scene`, `capture_scene_snapshot`, `create_scene`, `update_scene`, `update_scene_elements`, `delete_scene`, `spawn_tokens`, `get_combat_tracker`, `manage_combat`
+- **Scene & Combat:** `list_scenes`, `get_scene`, `analyze_scene_layout`, `capture_scene_snapshot`, `create_scene`, `update_scene`, `update_scene_elements`, `delete_scene`, `spawn_tokens`, `get_combat_tracker`, `manage_combat`
 - **Actors & Items:** `list_actors`, `get_actor_details`, `create_actor`, `update_actor`, `update_actor_items`, `set_actor_portrait`, `update_token_hp`, `create_item`, `upsert_faction`
 - **Compendiums & Journals:** `list_compendiums`, `manage_compendium_pack`, `update_compendium_entries`, `search_compendium`, `import_from_compendium`, `list_journals`, `read_journal`, `create_or_update_journal`
 - **Rolls, Tables & Chat:** `roll_dice`, `create_and_roll_table`, `send_chat_message`

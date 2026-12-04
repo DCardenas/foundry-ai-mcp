@@ -1,5 +1,10 @@
 import { findActor, findScene } from '../helpers.js';
 import { registerTool } from '../registry.js';
+import {
+  buildOccupiedSet,
+  buildSceneSpatialModel,
+  findSmartTokenPositions,
+} from '../spatial_helpers.js';
 
 async function spawnTokens(game, payload = {}) {
   const rawQuery = String(payload.scene_query ?? '').trim();
@@ -12,55 +17,87 @@ async function spawnTokens(game, payload = {}) {
     };
   }
 
-  const gridSize = scene.grid?.size || 100;
-  const defaultX = Math.floor((scene.width || 2000) / 2);
-  const defaultY = Math.floor((scene.height || 2000) / 2);
-  const tokenDocs = [];
+  const spawns = Array.isArray(payload.spawns) ? payload.spawns : [];
+  if (spawns.length === 0) {
+    return { error: 'No spawn entries provided in `spawns`.' };
+  }
 
-  for (const spec of payload.spawns || []) {
+  const model = buildSceneSpatialModel(scene);
+  const occupiedSet = buildOccupiedSet(scene, model.bounds);
+  const tokenDocs = [];
+  const placementMeta = [];
+  const allWarnings = [];
+
+  for (const spec of spawns) {
     const actor = findActor(game, spec.actor);
     if (!actor) return { error: `Actor not found for spawn: ${spec.actor}` };
+
     const count = Math.max(1, Number(spec.count || 1));
-    const baseX = spec.x !== undefined ? Number(spec.x) : defaultX;
-    const baseY = spec.y !== undefined ? Number(spec.y) : defaultY;
+    const proto = actor.prototypeToken?.toObject
+      ? actor.prototypeToken.toObject()
+      : {};
+    const tokW = Number(spec.width ?? proto.width ?? 1) || 1;
+    const tokH = Number(spec.height ?? proto.height ?? 1) || 1;
+
+    const { positions, warnings } = findSmartTokenPositions(
+      scene,
+      model,
+      spec,
+      count,
+      tokW,
+      tokH,
+      occupiedSet,
+    );
+    if (warnings.length > 0) {
+      allWarnings.push(...warnings.map((w) => `${actor.name}: ${w}`));
+    }
 
     for (let i = 0; i < count; i++) {
-      const offsetX = (i % 5) * gridSize;
-      const offsetY = Math.floor(i / 5) * gridSize;
+      const pos = positions[i];
       const overrides = {
-        x: baseX + offsetX,
-        y: baseY + offsetY,
+        actorId: actor.id,
+        name: spec.name
+          ? count > 1
+            ? `${spec.name} ${i + 1}`
+            : spec.name
+          : proto.name || actor.name,
+        x: pos.x,
+        y: pos.y,
         hidden: Boolean(spec.hidden),
       };
-      if (spec.name) {
-        overrides.name = count > 1 ? `${spec.name} ${i + 1}` : spec.name;
-      }
-      const baseToken = foundry.utils.mergeObject(
-        actor.prototypeToken.toObject(),
-        {
-          actorId: actor.id,
-          name: overrides.name || actor.prototypeToken.name || actor.name,
-          x: overrides.x,
-          y: overrides.y,
-          hidden: overrides.hidden,
-        },
-        { inplace: false },
-      );
+      if (spec.width !== undefined) overrides.width = tokW;
+      if (spec.height !== undefined) overrides.height = tokH;
+      if (spec.elevation !== undefined) overrides.elevation = Number(spec.elevation);
+      if (spec.rotation !== undefined) overrides.rotation = Number(spec.rotation);
+      if (spec.disposition !== undefined) overrides.disposition = Number(spec.disposition);
+
+      const baseToken = foundry.utils.mergeObject(proto, overrides, {
+        inplace: false,
+      });
       tokenDocs.push(baseToken);
+      placementMeta.push({ room: pos.room });
     }
   }
 
   const created = await scene.createEmbeddedDocuments('Token', tokenDocs);
-  return {
+  const out = {
     scene: scene.name,
-    spawned: created.map((t) => ({
-      id: t.id,
-      name: t.name,
-      x: t.x,
-      y: t.y,
-      hidden: t.hidden,
-    })),
+    spawned: created.map((t, idx) => {
+      const entry = {
+        id: t.id,
+        name: t.name,
+        x: t.x,
+        y: t.y,
+        hidden: t.hidden,
+      };
+      if (placementMeta[idx]?.room) entry.room = placementMeta[idx].room;
+      return entry;
+    }),
   };
+  if (allWarnings.length > 0) {
+    out.warnings = allWarnings;
+  }
+  return out;
 }
 
 registerTool('spawn_tokens', spawnTokens);
