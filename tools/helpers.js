@@ -563,11 +563,11 @@ export async function uploadMapBase64(base64Data, filename) {
   return uploadAssetBase64(base64Data, filename, 'ai-maps');
 }
 
-export function findScene(game, query, fallbackActive = false) {
+export function findScene(game, query, fallbackViewed = false) {
   const raw = String(query ?? '').trim();
   if (!raw) {
-    return fallbackActive
-      ? game.scenes.active || game.scenes.viewed || null
+    return fallbackViewed
+      ? game.scenes.viewed || globalThis.canvas?.scene || game.scenes.active || null
       : null;
   }
   const q = raw.toLowerCase();
@@ -1279,6 +1279,7 @@ export function serializeSceneSummary(scene) {
     darkness: scene.environment?.darknessLevel ?? scene.darkness ?? 0,
     counts,
   };
+  if (scene.isView) out.viewed = true;
   if (scene.navName) out.navName = scene.navName;
   if (scene.folder?.name) out.folder = scene.folder.name;
   if (scene.padding) out.padding = scene.padding;

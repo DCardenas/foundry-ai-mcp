@@ -317,7 +317,7 @@ async function captureSceneSnapshot(game, payload = {}) {
     return {
       error: rawQuery
         ? `Scene not found: ${rawQuery}`
-        : 'No active or viewed scene found to snapshot.',
+        : 'No viewed or active scene found to snapshot.',
     };
   }
 

@@ -124,7 +124,7 @@ async function updateSceneElements(game, payload = {}) {
     return {
       error: rawQuery
         ? `Scene not found: ${rawQuery}`
-        : 'No active scene found to update elements on.',
+        : 'No viewed or active scene found to update elements on.',
     };
   }
 

@@ -46,8 +46,9 @@ async function setActorPortrait(game, payload = {}) {
   await actor.update(updateData);
 
   let updatedSceneTokens = 0;
-  if (updateTokenImage && globalThis.canvas?.scene) {
-    const sceneTokens = canvas.scene.tokens.filter(
+  const viewedScene = globalThis.canvas?.scene ?? game.scenes?.viewed;
+  if (updateTokenImage && viewedScene) {
+    const sceneTokens = viewedScene.tokens.filter(
       (t) => t.actorId === actor.id,
     );
     for (const tok of sceneTokens) {

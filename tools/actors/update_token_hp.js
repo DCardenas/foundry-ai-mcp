@@ -11,8 +11,9 @@ async function updateTokenHp(game, payload = {}) {
   const query = String(rawTarget ?? '').trim();
   const clampedHp = Math.max(0, Number(payload.new_hp ?? payload.hp));
 
-  // 1. Check tokens on the active scene first (handles both unlinked synthetic actors and linked tokens)
-  const sceneTokens = canvas.scene?.tokens?.contents ?? [];
+  // 1. Check tokens on the currently viewed scene first (handles both unlinked synthetic actors and linked tokens)
+  const sceneTokens =
+    (globalThis.canvas?.scene ?? game.scenes?.viewed)?.tokens?.contents ?? [];
   const tokenDoc =
     sceneTokens.find((t) => t.id === query) ||
     sceneTokens.find((t) => t.name.toLowerCase() === query.toLowerCase()) ||

@@ -14,7 +14,7 @@ async function spawnTokens(game, payload = {}) {
     return {
       error: rawQuery
         ? `Scene not found: ${rawQuery}`
-        : 'No active scene to spawn tokens onto.',
+        : 'No viewed or active scene to spawn tokens onto.',
     };
   }
 

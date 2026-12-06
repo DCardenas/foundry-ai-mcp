@@ -520,7 +520,7 @@ def reference_scene_elements() -> str:
 
 @mcp.prompt()
 def prep_encounter(journal_name: str, party_level: int = 3, party_size: int = 4) -> str:
-    """Build a combat encounter on the active scene from a Foundry journal entry."""
+    """Build a combat encounter on the viewed scene from a Foundry journal entry."""
     return (
         f"Prepare a D&D 5e encounter for {party_size} level-{party_level} characters.\n"
         f"1. Call read_journal(journal_name_or_id='{journal_name}') and identify the creatures and setting.\n"
@@ -574,8 +574,9 @@ async def manage_combat(
     ],
     combatant_queries: list[str] | None = None,
     roll_npc_initiative: bool = True,
+    scene_name_or_id: str = "",
 ) -> CallToolResult:
-    """Create, advance, or end a combat encounter on the active scene (`combatant_queries` filters token names/IDs; empty adds all scene tokens on `create_encounter`)."""
+    """Create, advance, or end a combat encounter on the viewed (or specified) scene (`combatant_queries` filters token names/IDs; empty adds all scene tokens on `create_encounter`)."""
     return to_tool_result(
         await execute_in_foundry(
             "manage_combat",
@@ -583,6 +584,7 @@ async def manage_combat(
                 "combat_action": action,
                 "queries": combatant_queries or [],
                 "roll_npc": roll_npc_initiative,
+                "scene_query": scene_name_or_id,
             },
         )
     )
@@ -663,7 +665,7 @@ async def set_actor_portrait(
     image_filename: str = "",
     update_token_image: bool = True,
 ) -> CallToolResult:
-    """Set an actor's portrait (and prototype/active token art when `update_token_image=True`) from an HTTP(S) URL or Foundry asset path."""
+    """Set an actor's portrait (and prototype/viewed-scene token art when `update_token_image=True`) from an HTTP(S) URL or Foundry asset path."""
     image_source = image_url.strip()
     if not image_source:
         return to_tool_result({"error": "image_url cannot be empty."})
@@ -1051,7 +1053,7 @@ async def list_scenes(
     folder_name: str = "",
     navigation_only: bool = False,
 ) -> CallToolResult:
-    """List world scenes with dimensions, grid, darkness, active status, and element counts."""
+    """List world scenes with dimensions, grid, darkness, active/viewed status, and element counts."""
     return to_tool_result(
         await execute_in_foundry(
             "list_scenes",
@@ -1068,7 +1070,7 @@ async def get_scene(
     ]
     | None = None,
 ) -> CallToolResult:
-    """Inspect a scene (active/viewed scene if empty). Returns summary + tokens/notes/regions by default, or specific element arrays via `include` (e.g. `['walls', 'regions']` or `['all']`)."""
+    """Inspect a scene (viewed scene if empty, falling back to active). Returns summary + tokens/notes/regions by default, or specific element arrays via `include` (e.g. `['walls', 'regions']` or `['all']`)."""
     return to_tool_result(
         await execute_in_foundry(
             "get_scene",
@@ -1083,7 +1085,7 @@ async def analyze_scene_layout(
     include_ascii_map: bool = True,
     max_rooms: int = 20,
 ) -> CallToolResult:
-    """Analyze a scene's playable bounds (`gridRange` like `A1:T15`), rooms, Foundry Regions, named Tiles (boats/roofs/bridges), doors, lighting, open spots, and an optional ASCII map for token placement."""
+    """Analyze a scene (viewed if empty): playable bounds (`gridRange` like `A1:T15`), rooms, Foundry Regions, named Tiles (boats/roofs/bridges), doors, lighting, open spots, and an optional ASCII map for token placement."""
     return to_tool_result(
         await execute_in_foundry(
             "analyze_scene_layout",
@@ -1125,7 +1127,7 @@ async def spawn_tokens(
     spawns: list[dict[str, Any]],
     scene_name_or_id: str = "",
 ) -> CallToolResult:
-    """Spawn tokens onto a scene (active if empty) with grid-snapping, wall/region/overlap avoidance, and optional FA art.
+    """Spawn tokens onto a scene (viewed if empty) with grid-snapping, wall/region/overlap avoidance, and optional FA art.
     Each entry: `{'actor': 'Name/ID', 'count': 1, 'cell': 'H10', 'cells': ['H10','I10'], 'cell_range': 'H9:K11', 'region': 'Name/ID', 'avoid_regions': ['Water'], 'on_tile': 'Boat', 'room': 'R1/label', 'near': 'Token/Region/Tile/Cell/quadrant', 'x': int, 'y': int, 'distance_ft': int, 'formation': 'cluster'|'spread'|'line'|'ring'|'flank', 'fa_token': 'goblin', 'hidden': False}`.
     """
     return to_tool_result(
@@ -1210,7 +1212,7 @@ async def update_scene(
     options: dict[str, Any] | None = None,
     updates: dict[str, Any] | None = None,
 ) -> CallToolResult:
-    """Update scene map, grid, lighting, audio playback, or active state (defaults to active scene).
+    """Update scene map, grid, lighting, audio, or view/active state (defaults to viewed scene).
     - `grid`: `{'type', 'size', 'distance', 'units', 'color', 'alpha', 'thickness', 'offset_x', 'offset_y'}`
     - `lighting`: `{'darkness', 'token_vision', 'fog_exploration', 'global_light', 'reset_fog'}`
     - `options`: `{'new_name', 'folder_name', 'clear_folder', 'width', 'height', 'clear_background', 'auto_fit_image', 'playlist_name', 'play_playlist', 'stop_all_playlists', 'journal_name', 'activate', 'view'}`
@@ -1278,7 +1280,7 @@ async def update_scene_elements(
     clear: list[Literal["walls", "lights", "notes", "drawings", "tiles"]] | None = None,
     delete_all_token_matches: bool = False,
 ) -> CallToolResult:
-    """Batch-add, update, remove, or clear canvas elements on a scene (active scene if empty).
+    """Batch-add, update, remove, or clear canvas elements on a scene (viewed scene if empty).
     - `add`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`.
     - `update`: Keys `'walls'`, `'lights'`, `'notes'`, `'tokens'` (include `'id'` or `'query'`).
     - `remove`: Keys `'walls'`, `'lights'`, `'notes'`, `'drawings'`, `'tiles'`, `'tokens'` (IDs or names).
@@ -1382,7 +1384,7 @@ async def capture_scene_snapshot(
     region: dict[str, Any] | None = None,
     options: dict[str, Any] | None = None,
 ) -> CallToolResult:
-    """Capture a visual snapshot of a scene with chessboard grid labels (`A1`, `H10`, ...) as MCP `ImageContent` plus a `markdownImage` URL.
+    """Capture a visual snapshot of a scene (viewed if empty) with chessboard grid labels (`A1`, `H10`, ...) as MCP `ImageContent` plus a `markdownImage` URL.
     - `region`: `{'cell': 'H10', 'radius_cells': 5}`, `{'cell_range': 'G8:M13'}`, or `{'x', 'y', 'width', 'height'}` (or set `focus_token`).
     - `options`: `{'max_dimension': 1024, 'image_format': 'jpeg'|'webp'|'png', 'show_coordinates': True, 'show_token_labels': True, 'show_regions': True, 'include_padding': False, 'switch_view': True}`.
     """
@@ -1527,7 +1529,7 @@ async def serve_snapshot_index(request: Request) -> Response:
         f'<div class="grid">{"".join(cards_html)}</div>'
         if cards_html
         else '<div class="empty">No active scene snapshots in cache.<br>'
-        'Call <code>capture_scene_snapshot</code> from your AI client to capture the active Foundry VTT scene.</div>'
+        'Call <code>capture_scene_snapshot</code> from your AI client to capture a Foundry VTT scene.</div>'
     )
 
     page = f"""<!doctype html>

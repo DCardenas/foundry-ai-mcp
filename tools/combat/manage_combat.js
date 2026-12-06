@@ -1,11 +1,19 @@
+import { findScene } from '../helpers.js';
 import { registerTool } from '../registry.js';
 
 async function manageCombat(game, payload = {}) {
-  const scene = game.scenes.active;
+  const rawSceneQuery = String(payload.scene_query ?? '').trim();
   const actionType = payload.combat_action;
 
   if (actionType === 'create_encounter') {
-    if (!scene) return { error: 'No active scene for encounter.' };
+    const scene = findScene(game, rawSceneQuery, true);
+    if (!scene) {
+      return {
+        error: rawSceneQuery
+          ? `Scene not found: ${rawSceneQuery}`
+          : 'No viewed or active scene for encounter.',
+      };
+    }
     const combat = await Combat.implementation.create({
       scene: scene.id,
       active: true,
@@ -41,7 +49,16 @@ async function manageCombat(game, payload = {}) {
   if (!combat) return { error: 'No active combat encounter.' };
 
   if (actionType === 'add_combatants') {
-    if (!scene) return { error: 'No active scene.' };
+    const scene = rawSceneQuery
+      ? findScene(game, rawSceneQuery, false)
+      : combat.scene || findScene(game, '', true);
+    if (!scene) {
+      return {
+        error: rawSceneQuery
+          ? `Scene not found: ${rawSceneQuery}`
+          : 'No viewed or active scene.',
+      };
+    }
     const queries = (payload.queries || []).map((q) => q.toLowerCase());
     const existingTokenIds = new Set(combat.combatants.map((c) => c.tokenId));
     const tokensToAdd = scene.tokens.filter(
