@@ -94,12 +94,56 @@ BRIDGE_BATCH_SIZE = int(os.getenv("FOUNDRY_BRIDGE_BATCH_SIZE", "10"))
 MAX_IMAGE_BYTES = int(os.getenv("MAX_IMAGE_BYTES", str(15 * 1024 * 1024)))
 IMAGE_FETCH_ALLOW_PRIVATE = os.getenv("IMAGE_FETCH_ALLOW_PRIVATE", "0").strip().lower() in {"1", "true", "yes"}
 
-CORS_HEADERS = {
-    "Access-Control-Allow-Origin": PUBLIC_BASE_URL,
+# Allowed browser origins for the Foundry bridge (/poll, /result, /health).
+# Comma-separated exact origins or `scheme://host:*` port wildcards.
+_default_bridge_origins = [
+    PUBLIC_BASE_URL,
+    f"http://{BRIDGE_HOST}:*",
+    "http://localhost:*",
+    "http://127.0.0.1:*",
+]
+_env_bridge_origins = [
+    o.strip().rstrip("/")
+    for o in os.getenv("FOUNDRY_BRIDGE_ALLOWED_ORIGINS", "").split(",")
+    if o.strip()
+]
+BRIDGE_ALLOWED_ORIGINS = _env_bridge_origins or _default_bridge_origins
+
+CORS_BASE_HEADERS = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, X-Bridge-Token",
+    "Access-Control-Max-Age": "600",
     "Vary": "Origin",
 }
+
+
+def _bridge_origin_allowed(origin: str) -> bool:
+    if not origin:
+        return False
+    normalized = origin.rstrip("/")
+    for pattern in BRIDGE_ALLOWED_ORIGINS:
+        if pattern == "*":
+            return True
+        if pattern.endswith(":*"):
+            prefix = pattern[:-2]
+            if normalized == prefix or (
+                normalized.startswith(prefix + ":") and normalized[len(prefix) + 1 :].isdigit()
+            ):
+                return True
+        elif normalized == pattern:
+            return True
+    return False
+
+
+def _bridge_cors_headers(request: web.Request) -> dict[str, str]:
+    headers = dict(CORS_BASE_HEADERS)
+    origin = request.headers.get("Origin", "").strip()
+    if origin:
+        if _bridge_origin_allowed(origin):
+            headers["Access-Control-Allow-Origin"] = origin
+    else:
+        headers["Access-Control-Allow-Origin"] = PUBLIC_BASE_URL
+    return headers
 
 if OAUTH_CLIENT_SECRET == _DEFAULT_CLIENT_SECRET:
     print("SECURITY WARNING: FOUNDRY_OAUTH_CLIENT_SECRET is the built-in default. Set a strong secret in .env.")
@@ -315,8 +359,20 @@ def _bridge_authorized(request: web.Request) -> bool:
     return bool(supplied) and secrets.compare_digest(supplied, BRIDGE_TOKEN)
 
 
+@web.middleware
+async def bridge_cors_middleware(request: web.Request, handler: Any) -> web.StreamResponse:
+    cors = _bridge_cors_headers(request)
+    try:
+        resp = await handler(request)
+    except web.HTTPException as exc:
+        exc.headers.update(cors)
+        raise
+    resp.headers.update(cors)
+    return resp
+
+
 def _bridge_unauthorized() -> web.Response:
-    return web.json_response({"error": "unauthorized"}, status=401, headers=CORS_HEADERS)
+    return web.json_response({"error": "unauthorized"}, status=401)
 
 
 def _drain_commands(max_items: int) -> list[dict[str, Any]]:
@@ -335,7 +391,7 @@ def _drain_commands(max_items: int) -> list[dict[str, Any]]:
 
 
 async def handle_bridge_options(request: web.Request) -> web.Response:
-    return web.Response(status=204, headers=CORS_HEADERS)
+    return web.Response(status=204)
 
 
 async def handle_bridge_poll(request: web.Request) -> web.Response:
@@ -351,8 +407,8 @@ async def handle_bridge_poll(request: web.Request) -> web.Response:
 
     def respond(cmds: list[dict[str, Any]]) -> web.Response:
         if batch_mode:
-            return web.json_response({"commands": cmds}, headers=CORS_HEADERS)
-        return web.json_response({"command": cmds[0] if cmds else None}, headers=CORS_HEADERS)
+            return web.json_response({"commands": cmds})
+        return web.json_response({"command": cmds[0] if cmds else None})
 
     cmds = _drain_commands(max_items)
     if cmds:
@@ -373,7 +429,7 @@ async def handle_bridge_result(request: web.Request) -> web.Response:
     try:
         data = await request.json()
     except (json.JSONDecodeError, aiohttp.ContentTypeError):
-        return web.json_response({"error": "invalid JSON"}, status=400, headers=CORS_HEADERS)
+        return web.json_response({"error": "invalid JSON"}, status=400)
     cmd_id = data.get("id")
     fut = PENDING_RESULTS.pop(cmd_id, None)
     if fut and not fut.done():
@@ -381,7 +437,7 @@ async def handle_bridge_result(request: web.Request) -> web.Response:
             fut.set_result({"error": data["error"]})
         else:
             fut.set_result(data.get("result", {"status": "ok"}))
-    return web.json_response({"ok": True}, headers=CORS_HEADERS)
+    return web.json_response({"ok": True})
 
 
 async def handle_bridge_health(request: web.Request) -> web.Response:
@@ -389,7 +445,6 @@ async def handle_bridge_health(request: web.Request) -> web.Response:
         return _bridge_unauthorized()
     return web.json_response(
         {"status": "ok", "queued": len(PENDING_COMMANDS), "pending": len(PENDING_RESULTS)},
-        headers=CORS_HEADERS,
     )
 
 
@@ -399,7 +454,10 @@ async def lifespan(app: Any):
     global COMMAND_EVENT
     COMMAND_EVENT = asyncio.Event()
 
-    bridge_app = web.Application(client_max_size=20 * 1024 * 1024)
+    bridge_app = web.Application(
+        client_max_size=20 * 1024 * 1024,
+        middlewares=[bridge_cors_middleware],
+    )
     bridge_app.router.add_route("OPTIONS", "/{tail:.*}", handle_bridge_options)
     bridge_app.router.add_get("/poll", handle_bridge_poll)
     bridge_app.router.add_post("/result", handle_bridge_result)

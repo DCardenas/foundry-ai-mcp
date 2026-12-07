@@ -20,6 +20,7 @@ Configure via environment variables or a local `.env` file (do not commit `.env`
 - `OAUTH_ALLOWED_REDIRECT_URIS` — Comma-separated redirect URIs `/authorize` may redirect to (exact match, or prefix ending in `*`). For Gemini custom MCP connectors, e.g. `https://vertexaisearch.cloud.google.com/oauth-redirect,https://gemini.google.com/*`. If unset, any URI is allowed and each one is logged so you can add it.
 - `OAUTH_REQUIRE_PKCE` — Set to `1` to require PKCE `code_challenge` on `/authorize` (default `0` so confidential Gemini clients without PKCE enabled keep working; when `code_challenge` _is_ sent, PKCE verification is always enforced).
 - `FOUNDRY_BRIDGE_TOKEN` — Shared secret required as `X-Bridge-Token` on `/poll`, `/result`, and `/health`. Paste the same value into **Game Settings → Configure Settings → AI Game Master Companion → MCP Bridge Token** in the GM's browser (stored client-side only).
+- `FOUNDRY_BRIDGE_ALLOWED_ORIGINS` — Comma-separated browser origins (exact or `scheme://host:*` port wildcards) allowed to call the bridge. Defaults to `PUBLIC_BASE_URL`, `http://<FOUNDRY_BRIDGE_HOST>:*`, `http://localhost:*`, and `http://127.0.0.1:*`.
 - `FOUNDRY_BRIDGE_BATCH_SIZE` — Max commands returned per `/poll?batch=1` (default `10`).
 - `MAX_IMAGE_BYTES` — Size cap for server-side image downloads (default 15 MB).
 - `IMAGE_FETCH_ALLOW_PRIVATE` — Set to `1` to allow image URLs on private/LAN addresses (blocked by default for SSRF protection).
